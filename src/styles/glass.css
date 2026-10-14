@@ -1,0 +1,126 @@
+/* =====================================================================
+   Sistem skin Sonic: html[data-glass="on"] = Liquid Glass, "off" = Classic.
+   Komponen hanya memakai class semantik di bawah.
+   Class: .surface-bar .surface-pill .surface-card .surface-modal .surface-input .nav-shell .nav-item
+          .ctl .chip .scrim .play-btn .hero .hero-glass .tile .player-shell .player-pill .np-ambient .glass-setting
+   --hue = rona sampul lagu yang sedang diputar (diisi App); mewarnai cahaya latar dan tepi kaca.
+   ===================================================================== */
+:root{ color-scheme:dark; --line:rgba(255,255,255,.09); --solid:#0b0b12; --glass-blur:24px; --hue:265; --player-h:66px }
+@media (max-width:767px){ :root{ --glass-blur:18px } } /* HP: blur lebih ringan */
+
+/* ---------- Cahaya latar (statis). Inilah yang "diminum" kaca lewat backdrop-filter ---------- */
+body::before{ content:''; position:fixed; inset:0; z-index:-1; pointer-events:none }
+html[data-glass='on'] body::before{
+  background:
+    radial-gradient(60vmax 44vmax at 88% -8%,hsla(var(--hue),92%,62%,.46),transparent 70%),
+    radial-gradient(52vmax 40vmax at -8% 102%,hsla(calc(var(--hue) + 150),95%,60%,.34),transparent 70%),
+    radial-gradient(40vmax 32vmax at 52% 48%,hsla(calc(var(--hue) + 60),92%,62%,.18),transparent 70%);
+}
+
+/* ---------- Posisi bar bawah. Classic: menempel penuh. Glass: pil melayang dengan jarak ---------- */
+.player-shell{ padding:0 }
+.nav-shell{ bottom:auto }
+@media (max-width:767px){ .nav-shell{ bottom:calc(var(--player-h) + 1px) } }
+html[data-glass='on'] .player-shell{ padding:8px 8px calc(8px + env(safe-area-inset-bottom,0px)) }
+@media (min-width:768px){ html[data-glass='on'] .player-shell{ padding:0 16px 14px } }
+@media (max-width:767px){ html[data-glass='on'] .nav-shell{ bottom:calc(var(--player-h) + 12px + env(safe-area-inset-bottom,0px)) } }
+
+/* ======================= CLASSIC (OFF): solid, tanpa blur, tanpa kilau ======================= */
+html[data-glass='off'] .surface-bar{ background:var(--solid); border-color:var(--line) }
+html[data-glass='off'] .bar-top{ background:#07070b; box-shadow:0 1px 0 var(--line) }
+html[data-glass='off'] .player-pill{ background:var(--solid); box-shadow:0 -1px 0 var(--line); border-radius:0 }
+html[data-glass='off'] .surface-card{ background:#12121b; box-shadow:inset 0 0 0 1px var(--line) }
+html[data-glass='off'] .surface-modal{ background:#12121b; box-shadow:inset 0 0 0 1px rgba(255,255,255,.14),0 20px 60px rgba(0,0,0,.6) }
+html[data-glass='off'] .scrim{ background:rgba(0,0,0,.72) }
+html[data-glass='off'] .nav-shell{ background:var(--solid); border:0 solid var(--line) }
+html[data-glass='off'] .nav-item[aria-current='true']{ background:rgba(255,255,255,.1) }
+html[data-glass='off'] .chip{ background:rgba(255,255,255,.07) }
+html[data-glass='off'] .tile{ background:#12121b }
+html[data-glass='off'] .hero{ background:linear-gradient(120deg,#241a52,#0f1626) }
+html[data-glass='off'] .np-ambient{ opacity:.14 }
+html[data-glass='off'] .glass-setting{ background:#1a1a26; box-shadow:inset 0 0 0 1px var(--line) }
+@media (max-width:767px){ html[data-glass='off'] .nav-shell{ border-top-width:1px } }
+@media (min-width:768px){ html[data-glass='off'] .nav-shell{ border-right-width:1px } }
+
+/* ======================= LIQUID GLASS (ON) ======================= */
+html[data-glass='on'] :is(.surface-bar,.surface-pill,.surface-card,.surface-modal){
+  isolation:isolate;
+  -webkit-backdrop-filter:blur(var(--glass-blur)) saturate(190%) brightness(1.08); backdrop-filter:blur(var(--glass-blur)) saturate(190%) brightness(1.08);
+}
+html[data-glass='on'] .surface-bar{
+  background:rgba(14,14,26,.5); border-color:rgba(255,255,255,.14); box-shadow:inset 0 1px 0 rgba(255,255,255,.12);
+}
+html[data-glass='on'] .bar-top{ box-shadow:inset 0 -1px 0 rgba(255,255,255,.12) }
+
+/* Pil melayang (navigasi + player): tepi putih tipis, highlight atas, rim bawah, cahaya berwarna dari rona lagu */
+html[data-glass='on'] .surface-pill{
+  background:linear-gradient(135deg,rgba(255,255,255,.17),rgba(255,255,255,.04) 45%,rgba(255,255,255,.09)),rgba(18,18,34,.36);
+  border-radius:9999px;
+  box-shadow:
+    inset 0 0 0 1px rgba(255,255,255,.22),
+    inset 0 1.5px 0 rgba(255,255,255,.45),
+    inset 0 -1px 0 rgba(255,255,255,.1),
+    inset 0 -16px 26px -14px hsla(var(--hue),95%,72%,.22),
+    0 16px 40px rgba(0,0,0,.45),
+    0 2px 14px hsla(var(--hue),92%,58%,.22);
+}
+@media (min-width:768px){ html[data-glass='on'] .surface-pill{ border-radius:28px } }
+html[data-glass='on'] .player-pill{ border-radius:26px }
+
+html[data-glass='on'] .surface-card{
+  background:linear-gradient(135deg,rgba(255,255,255,.12),rgba(255,255,255,.03) 50%),rgba(14,14,26,.42); border-radius:1.25rem;
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.16),inset 0 1.5px 0 rgba(255,255,255,.3),0 12px 32px rgba(0,0,0,.3);
+}
+html[data-glass='on'] .surface-modal{
+  --glass-blur:30px;
+  background:linear-gradient(145deg,rgba(255,255,255,.16),rgba(255,255,255,.04) 50%),rgba(24,24,44,.55);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.22),inset 0 1.5px 0 rgba(255,255,255,.4),0 28px 90px rgba(0,0,0,.55),0 0 60px hsla(var(--hue),92%,60%,.16);
+}
+/* Pantulan cahaya: kilau diagonal + sorot di sudut kiri atas (di belakang konten; induk wajib punya position) */
+html[data-glass='on'] :is(.surface-pill,.surface-card,.surface-modal)::before{
+  content:''; position:absolute; inset:0; z-index:-1; border-radius:inherit; pointer-events:none;
+  background:linear-gradient(160deg,rgba(255,255,255,.2),rgba(255,255,255,.03) 38%,transparent 60%,rgba(255,255,255,.07));
+}
+html[data-glass='on'] :is(.surface-pill,.surface-card,.surface-modal)::after{
+  content:''; position:absolute; inset:0; z-index:-1; border-radius:inherit; pointer-events:none;
+  background:radial-gradient(80% 90% at 6% -20%,rgba(255,255,255,.3),transparent 55%);
+}
+html[data-glass='on'] .scrim{ background:rgba(4,4,12,.42); -webkit-backdrop-filter:blur(7px); backdrop-filter:blur(7px) }
+html[data-glass='on'] .nav-shell{ background:transparent; border:0 solid transparent }
+html[data-glass='on'] .nav-item{ border-radius:18px }
+html[data-glass='on'] .nav-item[aria-current='true']{
+  background:rgba(255,255,255,.18); box-shadow:inset 0 1px 0 rgba(255,255,255,.35),inset 0 0 0 1px rgba(255,255,255,.14);
+}
+html[data-glass='on'] .surface-input{
+  background:rgba(255,255,255,.1); box-shadow:inset 0 0 0 1px rgba(255,255,255,.18),inset 0 1.5px 0 rgba(255,255,255,.26);
+}
+html[data-glass='on'] .surface-input:focus-within{ box-shadow:inset 0 0 0 1px rgba(255,255,255,.2),0 0 0 2px #7c5cff }
+html[data-glass='on'] .ctl{ background:rgba(255,255,255,.08); box-shadow:inset 0 0 0 1px rgba(255,255,255,.14),inset 0 1px 0 rgba(255,255,255,.22) }
+html[data-glass='on'] .ctl:hover{ background:rgba(255,255,255,.16) }
+html[data-glass='on'] .chip{ background:rgba(255,255,255,.08); box-shadow:inset 0 0 0 1px rgba(255,255,255,.14),inset 0 1px 0 rgba(255,255,255,.2) }
+html[data-glass='on'] .play-btn{ box-shadow:0 6px 24px hsla(var(--hue),92%,60%,.5),inset 0 -2px 0 rgba(0,0,0,.08) }
+/* Tile/hero tidak diberi backdrop-filter: cukup tembus cahaya + tepi, menjaga hierarki dan performa */
+html[data-glass='on'] .tile{ background:rgba(255,255,255,.07); box-shadow:inset 0 0 0 1px rgba(255,255,255,.12),inset 0 1px 0 rgba(255,255,255,.2) }
+html[data-glass='on'] .hero{ background:linear-gradient(120deg,hsla(var(--hue),92%,62%,.42),hsla(calc(var(--hue) + 150),95%,60%,.12)) }
+html[data-glass='on'] .hero-glass{ box-shadow:inset 0 0 0 1px rgba(255,255,255,.18),inset 0 1.5px 0 rgba(255,255,255,.35),0 20px 50px hsla(var(--hue),92%,50%,.18) }
+html[data-glass='on'] .np-ambient{ opacity:.55; filter:blur(48px) saturate(150%) }
+html[data-glass='on'] .glass-setting{ background:rgba(255,255,255,.08); box-shadow:inset 0 0 0 1px rgba(255,255,255,.18),inset 0 1px 0 rgba(255,255,255,.3) }
+
+/* Tanpa dukungan backdrop-filter, atau pengguna meminta transparansi dikurangi: permukaan dibuat hampir solid agar teks tetap terbaca */
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  html[data-glass='on'] :is(.surface-bar,.surface-pill,.surface-card,.surface-modal){ background:rgba(16,16,28,.94) }
+  html[data-glass='on'] .scrim{ background:rgba(4,4,12,.7) }
+}
+@media (prefers-reduced-transparency:reduce){
+  html[data-glass='on'] :is(.surface-bar,.surface-pill,.surface-card,.surface-modal){ background:rgba(16,16,28,.96); -webkit-backdrop-filter:none; backdrop-filter:none }
+  html[data-glass='on'] .scrim{ background:rgba(4,4,12,.75); -webkit-backdrop-filter:none; backdrop-filter:none }
+}
+
+/* ---------- Umum ---------- */
+.tile{ background:#12121b }
+:is(button,a,select,[role='switch']):focus-visible{ outline:2px solid #22e1ff; outline-offset:2px }
+.switch-track{ box-shadow:inset 0 0 0 1px rgba(255,255,255,.2) }
+@media (prefers-reduced-motion:reduce){
+  .fade-in,.animate-pulse{ animation:none !important }
+  *{ scroll-behavior:auto !important }
+}

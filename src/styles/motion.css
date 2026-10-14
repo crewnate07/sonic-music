@@ -1,0 +1,37 @@
+/* =====================================================================
+   Animasi navigasi. Hanya transform + opacity (dikomposit GPU), tanpa blur dan tanpa loop JS.
+   Durasi: keluar 110ms + masuk 260ms = ~370ms. Selaras dengan OUT/IN di components/PageTransition.tsx.
+   ===================================================================== */
+
+/* overflow-x:clip mencegah scroll horizontal saat halaman bergeser, tanpa membuat scroll container baru */
+.page{ overflow-x:clip }
+.page--out,.page--in{ will-change:transform,opacity }
+.page--out{ pointer-events:none; animation:page-out .11s cubic-bezier(.4,0,1,1) both }
+.page--in{ animation:page-in .26s cubic-bezier(.22,1,.36,1) backwards }
+.page[data-dir='fwd'].page--out{ --x:-18px } .page[data-dir='back'].page--out{ --x:18px }
+.page[data-dir='fwd'].page--in{ --x:28px }   .page[data-dir='back'].page--in{ --x:-28px }
+@keyframes page-out{ to{ opacity:0; transform:translate3d(var(--x,-18px),0,0) scale(.985) } }
+@keyframes page-in{ from{ opacity:0; transform:translate3d(var(--x,28px),0,0) scale(.985) } }
+
+/* Respons sentuhan instan pada navigasi: tanpa jeda tap 300ms, dan umpan balik tekan langsung */
+.nav-item{ touch-action:manipulation; -webkit-tap-highlight-color:transparent; transition-duration:.15s }
+.nav-item:active{ transform:scale(.95) }
+
+/* Dialog Pengaturan: naik halus + scrim memudar (masuk 280ms, keluar 180ms) */
+.scrim{ animation:scrim-in .2s ease-out both }
+.modal-in{ transform-origin:50% 100%; animation:modal-in .28s cubic-bezier(.22,1,.36,1) both }
+/* Liquid Glass: kaca "menetes" naik dari bawah, melebar sedikit lalu mengendap, sudut membulat → normal */
+html[data-glass='on'] .modal-in{ animation:modal-in-liquid .5s var(--spring,cubic-bezier(.34,1.45,.64,1)) both }
+html[data-glass='on'] .scrim--out .modal-in{ animation:modal-out .18s ease-in both }
+@keyframes modal-in-liquid{ from{ opacity:0; transform:translate3d(0,28px,0) scale(.92,.86); border-radius:48px } 35%{ opacity:1 } }
+.scrim--out{ animation:scrim-out .18s ease-in both; pointer-events:none }
+.scrim--out .modal-in{ animation:modal-out .18s ease-in both }
+@keyframes scrim-in{ from{opacity:0} }
+@keyframes scrim-out{ to{opacity:0} }
+@keyframes modal-in{ from{ opacity:0; transform:translate3d(0,18px,0) scale(.98) } }
+@keyframes modal-out{ to{ opacity:0; transform:translate3d(0,12px,0) scale(.98) } }
+
+@media (prefers-reduced-motion:reduce){
+  .page--out,.page--in,.scrim,.modal-in,.scrim--out,.scrim--out .modal-in,html[data-glass='on'] .modal-in{ animation:none !important }
+  .nav-item:active{ transform:none }
+}
