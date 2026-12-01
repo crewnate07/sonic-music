@@ -529,6 +529,79 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }
   }, [volume, muted])
 
+  // Media Session API — lock-screen artwork, OS media overlay, and headset/keyboard buttons
+  useEffect(() => {
+    if (!('mediaSession' in navigator) || !track) return
+    const ms = navigator.mediaSession
+    try {
+      ms.metadata = new MediaMetadata({
+        title: track.title,
+        artist: track.artist,
+        album: 'Sonic',
+        artwork: track.artwork
+          ? [
+              { src: track.artwork, sizes: '512x512', type: 'image/jpeg' },
+              { src: track.artwork, sizes: '192x192', type: 'image/jpeg' },
+            ]
+          : [],
+      })
+    } catch {
+      /* ignore metadata errors */
+    }
+  }, [track])
+
+  useEffect(() => {
+    if (!('mediaSession' in navigator)) return
+    const ms = navigator.mediaSession
+    ms.playbackState = playing ? 'playing' : track ? 'paused' : 'none'
+
+    const safeHandler = (action: MediaSessionAction, fn: MediaSessionActionHandler | null) => {
+      try { ms.setActionHandler(action, fn) } catch { /* unsupported action */ }
+    }
+
+    safeHandler('play', () => {
+      if (activeSourceRef.current === 'youtube' && ytPlayerRef.current) ytPlayerRef.current.playVideo()
+      else audioEl.play().catch(() => {})
+    })
+    safeHandler('pause', () => {
+      if (activeSourceRef.current === 'youtube' && ytPlayerRef.current) ytPlayerRef.current.pauseVideo()
+      else audioEl.pause()
+    })
+    safeHandler('nexttrack', () => stepRef.current(1))
+    safeHandler('previoustrack', () => stepRef.current(-1))
+    safeHandler('seekto', details => {
+      if (details.seekTime === undefined) return
+      if (activeSourceRef.current === 'youtube' && ytPlayerRef.current) ytPlayerRef.current.seekTo(details.seekTime, true)
+      else if (isFinite(audioEl.duration)) audioEl.currentTime = details.seekTime
+      setTime(details.seekTime)
+    })
+    safeHandler('seekbackward', details => {
+      const target = Math.max(0, time - (details.seekOffset || 10))
+      if (activeSourceRef.current === 'youtube' && ytPlayerRef.current) ytPlayerRef.current.seekTo(target, true)
+      else if (isFinite(audioEl.duration)) audioEl.currentTime = target
+      setTime(target)
+    })
+    safeHandler('seekforward', details => {
+      const target = Math.min(duration || 0, time + (details.seekOffset || 10))
+      if (activeSourceRef.current === 'youtube' && ytPlayerRef.current) ytPlayerRef.current.seekTo(target, true)
+      else if (isFinite(audioEl.duration)) audioEl.currentTime = target
+      setTime(target)
+    })
+  }, [playing, track, time, duration])
+
+  useEffect(() => {
+    if (!('mediaSession' in navigator) || !duration || !isFinite(duration)) return
+    try {
+      navigator.mediaSession.setPositionState({
+        duration,
+        playbackRate: 1,
+        position: Math.min(duration, Math.max(0, time)),
+      })
+    } catch {
+      /* ignore invalid position states */
+    }
+  }, [time, duration])
+
   const value = useMemo<Ctx>(
     () => ({
       track,

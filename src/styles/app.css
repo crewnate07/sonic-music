@@ -1183,6 +1183,74 @@ html[data-surface='dark'] .feature__glow { opacity: 0.34; }
 .np__empty p { margin: 8px 0 0; font-size: 0.9rem; }
 .np__empty strong { display: block; margin-top: 12px; color: #fff; font-size: 1.05rem; }
 
+/* Apple Music–Style Time-Synced Lyrics */
+.lyrics__loading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 48px 16px;
+  color: rgba(255, 255, 255, 0.72);
+  font-size: 0.95rem;
+}
+.lyrics__list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 20px 0 120px;
+}
+.lyrics__line {
+  display: block;
+  width: 100%;
+  padding: 6px 4px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  font-size: clamp(1.35rem, 2.6vw, 1.95rem);
+  font-weight: 700;
+  line-height: 1.24;
+  letter-spacing: -0.03em;
+  color: rgba(255, 255, 255, 0.36);
+  cursor: pointer;
+  transform-origin: left center;
+  transition:
+    color 0.35s var(--spring-calm),
+    transform 0.4s var(--spring-calm),
+    filter 0.35s ease,
+    opacity 0.35s ease;
+}
+.lyrics__line[data-state='past'] {
+  color: rgba(255, 255, 255, 0.3);
+  filter: blur(0.6px);
+}
+.lyrics__line[data-state='future'] {
+  color: rgba(255, 255, 255, 0.44);
+  filter: blur(0.5px);
+}
+.lyrics__line[data-state='active'] {
+  color: #ffffff;
+  filter: none;
+  transform: scale(1.03);
+  text-shadow: 0 4px 26px rgba(255, 255, 255, 0.28);
+}
+.lyrics__list:hover .lyrics__line {
+  filter: none;
+}
+.lyrics__line:hover {
+  color: rgba(255, 255, 255, 0.92);
+}
+.lyrics__plain {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 8px 0 80px;
+  font-size: 1.1rem;
+  font-weight: 600;
+  line-height: 1.55;
+  color: rgba(255, 255, 255, 0.84);
+}
+.lyrics__plain p { margin: 0; }
+
 /* ---------------------------------------------------------------- Segmented Liquid Control */
 .seg-row {
   display: flex;

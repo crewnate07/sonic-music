@@ -41,8 +41,8 @@ API key harus di-hardcode di build (kurang aman kalau public repo).
 4. Build command: `npm run build`
 5. Publish directory: `dist`
 6. **Environment variables** (Advanced):
-   - Key: `VITE_RAPIDAPI_KEY`
-   - Value: `db153b9d2fmsh3997bbf486a5781p1ae0f5jsnd6a11f0e0864`
+   - Key: `VITE_YOUTUBE_API_KEY`
+   - Value: `<your-youtube-data-api-v3-key>`
 7. **Create Static Site**
 
 Deploy otomatis, dapat URL 24/7, env variable aman.

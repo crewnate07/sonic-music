@@ -1,0 +1,19 @@
+{
+  "name": "Sonic — Optical Music Player",
+  "short_name": "Sonic",
+  "description": "True Liquid Glass web music player with full-track streaming, synced lyrics, and smart radio.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#050507",
+  "theme_color": "#050507",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { ChevronDown, Download, Heart, Loader2, MicVocal, Shuffle, Tv } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronDown, Download, Heart, Loader2, MicVocal, Music, Shuffle, Tv } from 'lucide-react'
 import { usePlayer } from '../audio/PlayerContext'
 import { useLibrary } from '../state/LibraryContext'
 import { Controls, Seek, Volume } from '../components/PlayerBar'
@@ -8,6 +8,7 @@ import { artOf } from '../lib'
 import { useLens } from '../hooks/useLens'
 import { useReducedMotion } from '../hooks/useReducedMotion'
 import { RADIO_VIBES } from '../services/radioService'
+import { fetchLyrics, type LyricsData } from '../services/lyricsService'
 
 type Tab = 'queue' | 'lyrics'
 
@@ -19,9 +20,44 @@ export default function NowPlaying({ close }: { close: () => void }) {
   const reduced = useReducedMotion()
   const [tab, setTab] = useState<Tab>('queue')
   const [leaving, setLeaving] = useState(false)
+  const [lyrics, setLyrics] = useState<LyricsData | null>(null)
+  const [lyricsLoading, setLyricsLoading] = useState(false)
   const tabs = useLens(tab)
   const closeBtn = useRef<HTMLButtonElement>(null)
+  const activeLineRef = useRef<HTMLButtonElement>(null)
+  const manualScrollUntil = useRef(0)
   const timer = useRef<number>()
+
+  // Fetch synced/plain lyrics from LRCLIB whenever the active track changes
+  useEffect(() => {
+    if (!t) { setLyrics(null); return }
+    const ac = new AbortController()
+    setLyricsLoading(true)
+    fetchLyrics(t, ac.signal)
+      .then(data => { if (!ac.signal.aborted) setLyrics(data) })
+      .catch(() => { if (!ac.signal.aborted) setLyrics(null) })
+      .finally(() => { if (!ac.signal.aborted) setLyricsLoading(false) })
+    return () => ac.abort()
+  }, [t])
+
+  // Determine the currently active synced lyric index
+  const activeLyricIdx = useMemo(() => {
+    const lines = lyrics?.synced
+    if (!lines?.length) return -1
+    let idx = -1
+    for (let i = 0; i < lines.length; i++) {
+      if (p.time + 0.25 >= lines[i].time) idx = i
+      else break
+    }
+    return idx
+  }, [lyrics, p.time])
+
+  // Smooth Apple Music auto-scroll to active lyric line (pauses briefly if user scrolls manually)
+  useEffect(() => {
+    if (tab !== 'lyrics' || activeLyricIdx < 0 || reduced) return
+    if (Date.now() < manualScrollUntil.current) return
+    activeLineRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }, [activeLyricIdx, tab, reduced])
 
   const requestClose = useCallback(() => {
     if (reduced) { close(); return }
@@ -230,10 +266,69 @@ export default function NowPlaying({ close }: { close: () => void }) {
               )}
             </>
           ) : (
-            <div className="np__empty">
-              <MicVocal size={26} aria-hidden="true" />
-              <strong>Lyrics are on the way</strong>
-              <p>Time-synced lyrics arrive in a later update.</p>
+            <div
+              className="lyrics"
+              onWheel={() => { manualScrollUntil.current = Date.now() + 4000 }}
+              onTouchStart={() => { manualScrollUntil.current = Date.now() + 4000 }}
+            >
+              <div className="np__panel-head">
+                <h2>Lyrics</h2>
+                <span className="mono">
+                  {lyricsLoading
+                    ? 'FETCHING…'
+                    : lyrics?.synced.length
+                      ? 'SYNCED · TAP LINE TO SEEK'
+                      : lyrics?.plain.length
+                        ? 'PLAIN LYRICS'
+                        : 'LRCLIB'}
+                </span>
+              </div>
+
+              {lyricsLoading ? (
+                <div className="lyrics__loading">
+                  <Loader2 size={22} className="animate-spin" />
+                  <span>Finding time-synced lyrics…</span>
+                </div>
+              ) : lyrics?.instrumental ? (
+                <div className="np__empty">
+                  <Music size={26} aria-hidden="true" />
+                  <strong>Instrumental track</strong>
+                  <p>No vocals detected — just sit back and enjoy the sound.</p>
+                </div>
+              ) : lyrics?.synced.length ? (
+                <div className="lyrics__list">
+                  {lyrics.synced.map((line, i) => {
+                    const state = i === activeLyricIdx ? 'active' : i < activeLyricIdx ? 'past' : 'future'
+                    return (
+                      <button
+                        key={`${line.time}-${i}`}
+                        ref={state === 'active' ? activeLineRef : undefined}
+                        type="button"
+                        className="lyrics__line"
+                        data-state={state}
+                        onClick={() => {
+                          manualScrollUntil.current = 0
+                          p.seek(line.time)
+                        }}
+                      >
+                        {line.text}
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : lyrics?.plain.length ? (
+                <div className="lyrics__plain">
+                  {lyrics.plain.map((line, i) => (
+                    <p key={i}>{line}</p>
+                  ))}
+                </div>
+              ) : (
+                <div className="np__empty">
+                  <MicVocal size={26} aria-hidden="true" />
+                  <strong>Lyrics not found</strong>
+                  <p>We couldn’t find lyrics for “{t.title}” on LRCLIB yet.</p>
+                </div>
+              )}
             </div>
           )}
         </aside>
