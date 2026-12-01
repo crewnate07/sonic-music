@@ -11,7 +11,6 @@ import {
   type YTPlayerInstance,
 } from '../services/youtubeEngine'
 import { fetchRadioTracks, fisherYates, type RadioVibe } from '../services/radioService'
-import { useLibrary } from '../state/LibraryContext'
 
 type Repeat = 'off' | 'all' | 'one'
 export type ActiveSource = 'idle' | 'youtube' | 'full-audio' | 'preview'
@@ -50,6 +49,7 @@ interface Ctx {
   startRadio(seed: Track, vibe?: RadioVibe): void
   setAutoplay(v: boolean): void
   setRadioVibe(vibe: RadioVibe): void
+  loadMoreRadio(): void
   reshuffleUpcoming(): void
   removeFromQueue(trackId: string): void
   toggle(): void
@@ -68,12 +68,6 @@ export const usePlayer = () => useContext(C)
 const audioEl = new Audio()
 
 export function PlayerProvider({ children }: { children: ReactNode }) {
-  const { recent, liked } = useLibrary()
-  const recentRef = useRef(recent)
-  const likedRef = useRef(liked)
-  recentRef.current = recent
-  likedRef.current = liked
-
   const [queue, setQueue] = useState<Track[]>([])
   const [track, setTrack] = useState<Track>()
   const [playing, setPlaying] = useState(false)
@@ -111,6 +105,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const loadAbortRef = useRef<AbortController | null>(null)
   const loadTokenRef = useRef(0)
   const activeSourceRef = useRef<ActiveSource>('idle')
+  const youtubeVideoIdRef = useRef<string | undefined>(undefined)
   const trackRef = useRef<Track | undefined>(undefined)
   const volumeRef = useRef(volume)
   const mutedRef = useRef(muted)
@@ -120,6 +115,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   autoplayRef.current = autoplay
   radioVibeRef.current = radioVibe
   activeSourceRef.current = activeSource
+  youtubeVideoIdRef.current = youtubeVideoId
   trackRef.current = track
   volumeRef.current = volume
   mutedRef.current = muted
@@ -285,8 +281,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           seed,
           vibe,
           base,
-          recentRef.current,
-          likedRef.current,
+          youtubeVideoIdRef.current || seed.youtubeId,
           ac.signal,
         )
         if (ac.signal.aborted) return
@@ -362,15 +357,21 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     [playbackMode, playHtmlAudio, startYouTubeVideo],
   )
 
-  // Auto-replenish Up Next whenever Autoplay is ON and fewer than 3 tracks remain ahead
+  // Truly infinite queue: auto-replenish whenever Autoplay is ON and <= 5 tracks remain ahead
   useEffect(() => {
     if (!track || !autoplay) return
     const idx = queue.findIndex(x => x.id === track.id)
     const remaining = idx >= 0 ? queue.length - 1 - idx : 0
-    if (remaining < 3 && !track.isFullStream) {
+    if (remaining <= 5 && !track.isFullStream) {
       fillRadioQueue(track, radioVibeRef.current, false)
     }
   }, [track, queue, autoplay, fillRadioQueue])
+
+  const loadMoreRadio = useCallback(() => {
+    const cur = trackRef.current
+    if (!cur || cur.isFullStream) return
+    fillRadioQueue(cur, radioVibeRef.current, false)
+  }, [fillRadioQueue])
 
   const step = useCallback(
     (dir: 1 | -1, auto = false) => {
@@ -645,6 +646,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       startRadio,
       setAutoplay,
       setRadioVibe,
+      loadMoreRadio,
       reshuffleUpcoming,
       removeFromQueue,
       toggle: () => {
@@ -711,6 +713,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       startRadio,
       setAutoplay,
       setRadioVibe,
+      loadMoreRadio,
       reshuffleUpcoming,
       removeFromQueue,
       step,

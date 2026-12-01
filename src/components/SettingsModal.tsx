@@ -35,7 +35,8 @@ export default function SettingsModal({ onClose, onReplayWelcome }: { onClose: (
   const reduced = useReducedMotion()
   const seg = useLens(surfacePref)
   const [closing, setClosing] = useState(false)
-  const [ytKey, setYtKey] = useState(() => getYouTubeApiKey())
+  const hasBuiltInKey = Boolean((import.meta.env.VITE_YOUTUBE_API_KEY || '').trim())
+  const [ytKey, setYtKey] = useState(() => (hasBuiltInKey ? '' : getYouTubeApiKey()))
   const [savedNotice, setSavedNotice] = useState(false)
   const [cacheCount, setCacheCount] = useState(() => getMatchCacheCount())
 
@@ -153,32 +154,38 @@ export default function SettingsModal({ onClose, onReplayWelcome }: { onClose: (
           </button>
         </section>
 
-        {/* Full-Track Playback Engine (YouTube Official IFrame API) */}
+        {/* Full-Track Playback Engine (API key hidden when pre-configured in production) */}
         <section className="settings-api" aria-label="Full-track audio engine">
           <div className="settings-block__label">
             <span className="mono">Full-Track Engine · YouTube IFrame</span>
             <span className="mono" style={{ color: player.hasYouTubeKey ? '#16a34a' : 'var(--ink-3)' }}>
-              {player.hasYouTubeKey ? 'Key active' : '30s Preview'}
+              {player.hasYouTubeKey ? 'Active' : '30s Preview'}
             </span>
           </div>
-          <form className="settings-api__form" onSubmit={handleSaveKey}>
-            <label className="settings-api__input">
-              <KeyRound size={14} aria-hidden="true" />
-              <input
-                type="password"
-                value={ytKey}
-                onChange={e => setYtKey(e.target.value)}
-                placeholder="YouTube Data API v3 key (free)"
-                aria-label="YouTube Data API v3 Key"
-                autoComplete="off"
-              />
-            </label>
-            <button type="submit" className="picker__create" style={{ height: 38 }}>
-              {savedNotice ? <><Check size={14} /> Saved</> : 'Save'}
-            </button>
-          </form>
+          {!hasBuiltInKey && (
+            <form className="settings-api__form" onSubmit={handleSaveKey}>
+              <label className="settings-api__input">
+                <KeyRound size={14} aria-hidden="true" />
+                <input
+                  type="password"
+                  value={ytKey}
+                  onChange={e => setYtKey(e.target.value)}
+                  placeholder="YouTube Data API v3 key (free)"
+                  aria-label="YouTube Data API v3 Key"
+                  autoComplete="off"
+                />
+              </label>
+              <button type="submit" className="picker__create" style={{ height: 38 }}>
+                {savedNotice ? <><Check size={14} /> Saved</> : 'Save'}
+              </button>
+            </form>
+          )}
           <div className="settings-api__meta">
-            <span>Auto-matches songs to official YouTube audio &amp; caches matches locally.</span>
+            <span>
+              {hasBuiltInKey
+                ? 'Official full-track streaming & micro-genre radio active.'
+                : 'Auto-matches songs to official YouTube audio & caches matches locally.'}
+            </span>
             {cacheCount > 0 && (
               <button
                 type="button"

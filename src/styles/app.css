@@ -1113,13 +1113,15 @@ html[data-surface='dark'] .feature__glow { opacity: 0.34; }
 }
 .np__chips {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 7px;
-  overflow-x: auto;
-  scrollbar-width: none;
   padding-bottom: 12px;
 }
-.np__chips::-webkit-scrollbar { display: none; }
+.np__more {
+  display: flex;
+  justify-content: center;
+  padding: 18px 0 8px;
+}
 .np__chip {
   flex-shrink: 0;
   display: inline-flex;

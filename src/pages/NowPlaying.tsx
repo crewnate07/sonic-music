@@ -25,8 +25,24 @@ export default function NowPlaying({ close }: { close: () => void }) {
   const tabs = useLens(tab)
   const closeBtn = useRef<HTMLButtonElement>(null)
   const activeLineRef = useRef<HTMLButtonElement>(null)
+  const loadMoreSentinelRef = useRef<HTMLDivElement>(null)
   const manualScrollUntil = useRef(0)
   const timer = useRef<number>()
+
+  // Infinite scroll in Up Next: scrolling near bottom automatically appends more vibe-locked tracks
+  useEffect(() => {
+    if (tab !== 'queue' || !p.autoplay || !t) return
+    const el = loadMoreSentinelRef.current
+    if (!el) return
+    const io = new IntersectionObserver(
+      entries => {
+        if (entries[0]?.isIntersecting) p.loadMoreRadio()
+      },
+      { rootMargin: '220px' },
+    )
+    io.observe(el)
+    return () => io.disconnect()
+  }, [tab, p.autoplay, p.loadMoreRadio, t])
 
   // Fetch synced/plain lyrics from LRCLIB whenever the active track changes
   useEffect(() => {
@@ -195,7 +211,9 @@ export default function NowPlaying({ close }: { close: () => void }) {
                       <Loader2 size={12} className="animate-spin" /> Tuning radio…
                     </span>
                   )}
-                  <span className="mono">{String(upcoming.length).padStart(2, '0')} UPCOMING</span>
+                  <span className="mono">
+                    {p.autoplay ? `∞ · ${String(upcoming.length).padStart(2, '0')} QUEUED` : `${String(upcoming.length).padStart(2, '0')} UPCOMING`}
+                  </span>
                 </div>
               </div>
 
@@ -257,6 +275,25 @@ export default function NowPlaying({ close }: { close: () => void }) {
                   />
                 ))}
               </div>
+
+              {p.autoplay && (
+                <div ref={loadMoreSentinelRef} className="np__more">
+                  <button
+                    type="button"
+                    className="np__chip"
+                    disabled={p.radioLoading}
+                    onClick={p.loadMoreRadio}
+                  >
+                    {p.radioLoading ? (
+                      <>
+                        <Loader2 size={12} className="animate-spin" /> Loading more tracks…
+                      </>
+                    ) : (
+                      'Load more into ∞ queue'
+                    )}
+                  </button>
+                </div>
+              )}
 
               {upcoming.length === 0 && !p.radioLoading && (
                 <div className="np__empty" style={{ marginTop: 14, padding: '28px 18px' }}>

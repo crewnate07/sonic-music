@@ -256,6 +256,62 @@ export async function searchYouTubeCatalog(query: string, signal?: AbortSignal):
   return tracks
 }
 
+const YT_TAGS_CACHE_KEY = 'sonic:yt-tags:v1'
+
+function readTagsCache(): Record<string, string[]> {
+  try {
+    const raw = localStorage.getItem(YT_TAGS_CACHE_KEY)
+    return raw ? (JSON.parse(raw) as Record<string, string[]>) : {}
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * Fetches the real YouTube micro-genre tags for a videoId using `videos.list` (costs only 1 quota unit!).
+ * Lets Sonic accurately match niche/underground genres (breakcore, webcore, stress relief, ambient, etc.)
+ * without mood swings or hardcoded artist lists.
+ */
+export async function fetchYouTubeVideoTags(videoId: string, signal?: AbortSignal): Promise<string[]> {
+  if (!videoId) return []
+  const cache = readTagsCache()
+  if (cache[videoId]) return cache[videoId]
+
+  const apiKey = getYouTubeApiKey()
+  if (!apiKey) return []
+
+  try {
+    const url = new URL('https://www.googleapis.com/youtube/v3/videos')
+    url.searchParams.set('part', 'snippet')
+    url.searchParams.set('id', videoId)
+    url.searchParams.set('key', apiKey)
+
+    const res = await fetch(url.toString(), { signal })
+    if (!res.ok) return []
+    const data = (await res.json()) as {
+      items?: Array<{ snippet?: { tags?: string[] } }>
+    }
+
+    const noiseRe = /^(music|song|audio|video|official|lyrics?|hd|4k|vevo|youtube|new|202\d|201\d|full|track|mv)$/i
+    const tags = (data.items?.[0]?.snippet?.tags ?? [])
+      .map(t => t.trim())
+      .filter(t => t.length >= 3 && t.length <= 28 && !noiseRe.test(t))
+      .slice(0, 8)
+
+    cache[videoId] = tags
+    try {
+      const entries = Object.entries(cache)
+      const trimmed = entries.length > 300 ? Object.fromEntries(entries.slice(-300)) : cache
+      localStorage.setItem(YT_TAGS_CACHE_KEY, JSON.stringify(trimmed))
+    } catch {
+      /* ignore */
+    }
+    return tags
+  } catch {
+    return []
+  }
+}
+
 let apiPromise: Promise<NonNullable<Window['YT']>> | null = null
 
 /** Lazily loads Google's official YouTube IFrame Player API script once. */

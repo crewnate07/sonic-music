@@ -72,19 +72,46 @@ export const normArtist = (s: string) =>
     .replace(/\s+/g, ' ')
     .trim()
 
-/** Curated sonic neighborhood graph: maps artist/genre keywords -> related artists & genre tag. */
+/** Curated sonic neighborhood graph: maps artist / micro-genre / mood keywords -> related artists & genre tag. */
 const AFFINITY_CLUSTERS: Array<{
   match: RegExp
   genre: string
   neighbors: string[]
 }> = [
   {
-    match: /radiohead|thom yorke|jeff buckley|muse|pixies|smiths|blur|oasis|smashing pumpkins|nirvana|deftones|coldplay|keane|travis|snow patrol|arctic monkeys|strokes|interpol/i,
-    genre: 'Alternative Rock',
+    match: /stress relief|meditation|relaxing|healing|sleep|calm piano|rain sound|432\s?hz|528\s?hz|binaural|spa music|zen|study ambient|deep focus|max richter|ludovico einaudi|olafur arnalds|yiruma|brian eno/i,
+    genre: 'Ambient & Stress Relief',
+    neighbors: [
+      'Brian Eno', 'Max Richter', 'Ólafur Arnalds', 'Nils Frahm', 'Ludovico Einaudi',
+      'Hammock', 'Stars of the Lid', 'Grouper', 'Yiruma', 'Ryuichi Sakamoto',
+      'ambient sleep piano', 'calm meditation ambient', 'peaceful instrumental stress relief',
+    ],
+  },
+  {
+    match: /breakcore|webcore|dreamcore|weirdcore|ambient jungle|dnb|drum and bass|glitch|sewerslvt|cynthoni|machine girl|goreshit|aphex twin|boards of canada|burial|oneheart|øneheart|antent|reidenshi|instupendo|pastel ghost|crystal castles|snow strippers|salem|ice\b|u werent really here|weren't really here|phonk|dark ambient|vaporwave|liminal/i,
+    genre: 'Experimental / Dreamcore / Ambient',
+    neighbors: [
+      'Øneheart', 'reidenshi', 'Antent', 'Aphex Twin', 'Boards of Canada', 'Burial',
+      'Pastel Ghost', 'Crystal Castles', 'Sewerslvt', 'Machine Girl', 'Instupendo',
+      'Snow Strippers', 'Grouper', 'ambient breakcore', 'dreamcore ambient', 'ethereal dark ambient',
+    ],
+  },
+  {
+    match: /daft punk|justice|kavinsky|french house|modjo|stardust|parcels|gesaffelstein|french 79|m83|phoenix|empire of the sun|chromeo|l'imperatrice|cassius|madeon|porter robinson/i,
+    genre: 'French House & Synth',
+    neighbors: [
+      'Daft Punk', 'Justice', 'Kavinsky', 'Parcels', 'Modjo', 'Stardust',
+      'M83', 'Phoenix', 'Empire of the Sun', 'L’Impératrice', 'French 79',
+      'Disclosure', 'Porter Robinson', 'Madeon', 'Gesaffelstein', 'Chromeo',
+    ],
+  },
+  {
+    match: /radiohead|thom yorke|jeff buckley|muse|pixies|smiths|blur|oasis|smashing pumpkins|nirvana|deftones|coldplay|keane|travis|snow patrol|arctic monkeys|strokes|interpol|slowdive|mazzy star|my bloody valentine|shoegaze|post-punk|late night drive home/i,
+    genre: 'Alternative Rock & Shoegaze',
     neighbors: [
       'Radiohead', 'Jeff Buckley', 'The Smiths', 'Muse', 'Arctic Monkeys', 'The Strokes',
       'Pixies', 'Blur', 'Mazzy Star', 'Smashing Pumpkins', 'Cigarettes After Sex', 'Tame Impala',
-      'Coldplay', 'Keane', 'Oasis', 'Interpol', 'Slowdive', 'Deftones',
+      'Coldplay', 'Keane', 'Oasis', 'Interpol', 'Slowdive', 'Deftones', 'late night drive home',
     ],
   },
   {
@@ -97,7 +124,7 @@ const AFFINITY_CLUSTERS: Array<{
     ],
   },
   {
-    match: /weeknd|daft punk|billie eilish|dua lipa|taylor swift|lorde|lana del rey|harry styles|sza|bruno mars|ariana|olivia rodrigo|sabrina|charli/i,
+    match: /weeknd|billie eilish|dua lipa|taylor swift|lorde|lana del rey|harry styles|bruno mars|ariana|olivia rodrigo|sabrina|charli/i,
     genre: 'Modern Pop & Synth',
     neighbors: [
       'The Weeknd', 'Daft Punk', 'Lana Del Rey', 'Billie Eilish', 'Lorde', 'Frank Ocean',
@@ -114,7 +141,7 @@ const AFFINITY_CLUSTERS: Array<{
     ],
   },
   {
-    match: /kiasmos|bonobo|fred again|four tet|floating points|nils frahm|bicep|caribou|disclosure|kaytranada|jamie xx|flume|odesza|tycho|rufus du sol/i,
+    match: /kiasmos|bonobo|fred again|four tet|floating points|bicep|caribou|disclosure|kaytranada|jamie xx|flume|odesza|tycho|rufus du sol/i,
     genre: 'Electronic & Ambient',
     neighbors: [
       'Fred again..', 'Four Tet', 'Bonobo', 'Kaytranada', 'Jamie xx', 'Bicep',
@@ -138,6 +165,25 @@ const AFFINITY_CLUSTERS: Array<{
     ],
   },
 ]
+
+/**
+ * Matches ONLY the current seed track (artist + title + iTunes genre + real YouTube tags)
+ * to its exact sonic cluster so playback NEVER mood-swings into unrelated older history!
+ */
+export function findSeedCluster(
+  artist: string,
+  title: string,
+  genre?: string,
+  ytTags: readonly string[] = [],
+): { genre: string; neighbors: string[] } | null {
+  const haystack = `${artist} ${title} ${genre || ''} ${ytTags.join(' ')}`
+  for (const cluster of AFFINITY_CLUSTERS) {
+    if (cluster.match.test(haystack)) {
+      return { genre: cluster.genre, neighbors: cluster.neighbors }
+    }
+  }
+  return null
+}
 
 const DEFAULT_DIVERSE_ARTISTS = [
   'Radiohead',
