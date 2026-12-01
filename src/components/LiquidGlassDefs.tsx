@@ -113,6 +113,9 @@ export function LiquidGlassDefs() {
   const [maps, setMaps] = useState<Maps | null>(null)
 
   useEffect(() => {
+    // Skip heavy offscreen displacement map generation on coarse/mobile GPUs (e.g. Helio G99)
+    // where pure hardware-accelerated CSS frosted glass runs at locked 60fps.
+    if (window.matchMedia('(max-width: 767px), (pointer: coarse)').matches) return
     setMaps({
       pill: buildDisplacementMap(256, 72, 36, 18, 0.03),
       circle: buildDisplacementMap(128, 128, 64, 28, 0.14),

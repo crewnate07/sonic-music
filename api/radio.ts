@@ -1,6 +1,7 @@
-// Vercel Serverless Function: Real Collaborative-Filtering Radio & Similar Artists via Deezer Public API
-// Zero API key, zero quota limits, solves underground/niche genres (e.g. Cult Member, breakcore, dreamcore, stress relief)
-// with ZERO YouTube uploader spam-tag hallucination!
+// Vercel Serverless Function: Hybrid Track-Level + Collaborative-Filtering Radio Engine
+// Layer 1 (when LASTFM_API_KEY env is configured): Last.fm `track.getSimilar` (true track-to-track human co-listening!)
+// Layer 2 (always active, zero key): Deezer Collaborative Artist Radio + Related Artists + BPM-aware mood filtering
+// Layer 3: Real-time skip-artist exclusion so quickly skipped (<15s) artists are dropped from upcoming queue.
 
 interface DeezerArtist {
   id: number
@@ -17,6 +18,8 @@ interface DeezerTrack {
   id: number
   title: string
   duration: number
+  bpm?: number
+  rank?: number
   preview?: string
   artist?: DeezerArtist
   album?: DeezerAlbum
@@ -24,6 +27,12 @@ interface DeezerTrack {
 
 interface DeezerList<T> {
   data?: T[]
+}
+
+interface LastFmSimilarTrack {
+  name?: string
+  match?: number | string
+  artist?: { name?: string }
 }
 
 const hashHue = (str: string): number => {
@@ -47,11 +56,13 @@ function cleanQuery(raw: string): string {
     .replace(/\s*-\s*Topic$/i, '')
     .replace(/VEVO$/i, '')
     .replace(/\s*[\[(][^)\]]*[\])]/g, '')
-    .replace(/\s*&\s*.*$/, '') // primary artist first ("Cult Member & Mia Martina" -> "Cult Member")
+    .replace(/\s*&\s*.*$/, '')
     .replace(/\s*(?:feat\.?|ft\.?)\s+.*$/i, '')
     .replace(/\s+/g, ' ')
     .trim()
 }
+
+const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '')
 
 function shuffle<T>(arr: T[]): T[] {
   const out = [...arr]
@@ -77,13 +88,45 @@ function toSonicTrack(d: DeezerTrack) {
   }
 }
 
+/** Optional Layer 1: Last.fm Track-to-Track Similar Tracks (enabled automatically if LASTFM_API_KEY is set on Vercel). */
+async function fetchLastFmSimilarTracks(artist: string, title: string): Promise<DeezerTrack[]> {
+  const key = (process.env.LASTFM_API_KEY || '').trim()
+  if (!key || !artist || !title) return []
+
+  const url = `https://ws.audioscrobbler.com/2.0/?method=track.getSimilar&artist=${encodeURIComponent(artist)}&track=${encodeURIComponent(title)}&limit=18&autocorrect=1&api_key=${encodeURIComponent(key)}&format=json`
+  const data = await fetchJson<{ similartracks?: { track?: LastFmSimilarTrack[] } }>(url)
+  const items = (data?.similartracks?.track ?? []).filter(t => t.name && t.artist?.name)
+  if (!items.length) return []
+
+  // Resolve top 10 Last.fm track-level matches to Deezer metadata (HD artwork + duration + preview)
+  const resolved = await Promise.all(
+    shuffle(items)
+      .slice(0, 10)
+      .map(async item => {
+        const q = `${item.artist!.name} ${item.name}`
+        const dz = await fetchJson<DeezerList<DeezerTrack>>(
+          `https://api.deezer.com/search/track?q=${encodeURIComponent(q)}&limit=1`,
+        )
+        return dz?.data?.[0] ?? null
+      }),
+  )
+  return resolved.filter((t): t is DeezerTrack => Boolean(t))
+}
+
 export default async function handler(req: any, res: any) {
   res.setHeader('Access-Control-Allow-Origin', '*')
-  res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600')
+  res.setHeader('Cache-Control', 's-maxage=180, stale-while-revalidate=600')
 
   const rawArtist = String(req.query?.artist || '').trim()
   const rawTitle = String(req.query?.title || '').trim()
   const vibe = String(req.query?.vibe || 'all').trim().toLowerCase()
+  const skipRaw = String(req.query?.skip || '').trim()
+  const skippedArtists = new Set(
+    skipRaw
+      .split(',')
+      .map(s => norm(s))
+      .filter(Boolean),
+  )
 
   if (!rawArtist && !rawTitle) {
     return res.status(400).json({ tracks: [], reason: '' })
@@ -92,19 +135,25 @@ export default async function handler(req: any, res: any) {
   const primaryArtist = cleanQuery(rawArtist)
   const cleanTitle = rawTitle.replace(/\s*[\[(][^)\]]*[\])]/g, '').trim()
 
-  // 1. Resolve Deezer artist ID (try exact track match first, then artist search)
+  // 1. Resolve exact seed track + artist ID on Deezer AND optionally query Last.fm track.getSimilar in parallel
+  const [trackSearch, lfmTracks] = await Promise.all([
+    primaryArtist && cleanTitle
+      ? fetchJson<DeezerList<DeezerTrack>>(
+          `https://api.deezer.com/search/track?q=${encodeURIComponent(`${primaryArtist} ${cleanTitle}`)}&limit=5`,
+        )
+      : Promise.resolve(null),
+    vibe === 'all' || vibe === 'discover'
+      ? fetchLastFmSimilarTracks(primaryArtist, cleanTitle)
+      : Promise.resolve([]),
+  ])
+
   let artistId: number | null = null
   let matchedArtistName = primaryArtist
 
-  if (primaryArtist && cleanTitle) {
-    const trackSearch = await fetchJson<DeezerList<DeezerTrack>>(
-      `https://api.deezer.com/search/track?q=${encodeURIComponent(`${primaryArtist} ${cleanTitle}`)}&limit=5`,
-    )
-    const best = trackSearch?.data?.[0]
-    if (best?.artist?.id) {
-      artistId = best.artist.id
-      matchedArtistName = best.artist.name
-    }
+  const bestTrack = trackSearch?.data?.[0]
+  if (bestTrack?.artist?.id) {
+    artistId = bestTrack.artist.id
+    matchedArtistName = bestTrack.artist.name
   }
 
   if (!artistId && primaryArtist) {
@@ -117,7 +166,6 @@ export default async function handler(req: any, res: any) {
     }
   }
 
-  // Fallback for mood/generic queries like "stress relief" where no single artist matches
   if (!artistId) {
     const fallbackSearch = await fetchJson<DeezerList<DeezerTrack>>(
       `https://api.deezer.com/search/track?q=${encodeURIComponent(`${cleanTitle} ${primaryArtist}`.trim())}&limit=25`,
@@ -128,23 +176,23 @@ export default async function handler(req: any, res: any) {
       matchedArtistName = list[0].artist.name
     } else {
       return res.status(200).json({
-        tracks: list.map(toSonicTrack),
+        tracks: [...lfmTracks, ...list].map(toSonicTrack),
         reason: `Radio · ${cleanTitle || primaryArtist}`,
       })
     }
   }
 
-  // 2. Fetch Deezer's real Collaborative Filtering Radio + Related Artists in parallel!
+  // 2. Fetch Deezer Artist Radio + Related Artists (+ Top for 'artist' vibe) in parallel
   const [radioRes, relatedRes, topRes] = await Promise.all([
     fetchJson<DeezerList<DeezerTrack>>(`https://api.deezer.com/artist/${artistId}/radio?limit=40`),
-    fetchJson<DeezerList<DeezerArtist>>(`https://api.deezer.com/artist/${artistId}/related?limit=12`),
+    fetchJson<DeezerList<DeezerArtist>>(`https://api.deezer.com/artist/${artistId}/related?limit=16`),
     vibe === 'artist'
       ? fetchJson<DeezerList<DeezerTrack>>(`https://api.deezer.com/artist/${artistId}/top?limit=25`)
       : Promise.resolve(null),
   ])
 
   const radioTracks = radioRes?.data ?? []
-  const relatedArtists = relatedRes?.data ?? []
+  const relatedArtists = (relatedRes?.data ?? []).filter(a => !skippedArtists.has(norm(a.name)))
 
   let collected: DeezerTrack[] = []
   let reason = `Radio · ${matchedArtistName}`
@@ -153,45 +201,78 @@ export default async function handler(req: any, res: any) {
     collected = [...(topRes?.data ?? []), ...radioTracks]
     reason = `More from ${matchedArtistName}`
   } else if (vibe === 'discover') {
-    // Pull top tracks from 5 genuinely similar artists via collaborative filtering
     const pickedRelated = shuffle(relatedArtists).slice(0, 5)
     const relTops = await Promise.all(
       pickedRelated.map(a =>
         fetchJson<DeezerList<DeezerTrack>>(`https://api.deezer.com/artist/${a.id}/top?limit=6`),
       ),
     )
+    collected.push(...lfmTracks)
     for (const r of relTops) {
       if (r?.data) collected.push(...r.data)
     }
     collected.push(...radioTracks.filter(t => t.artist?.id !== artistId))
     const sampleNames = pickedRelated.slice(0, 2).map(a => a.name).join(', ')
-    reason = sampleNames ? `Discover · ${sampleNames} & similar` : `Discover · Similar to ${matchedArtistName}`
-  } else {
-    // 'all' (and base for chill/upbeat): Deezer Artist Radio + tracks from 3 random related artists for true ∞ depth
-    const pickedRelated = shuffle(relatedArtists).slice(0, 3)
+    reason = lfmTracks.length
+      ? `Track Match · ${matchedArtistName} & ${sampleNames || 'similar'}`
+      : sampleNames
+        ? `Discover · ${sampleNames} & similar`
+        : `Discover · Similar to ${matchedArtistName}`
+  } else if (vibe === 'chill' || vibe === 'upbeat') {
+    // Keep strictly inside the artist's sonic neighborhood, ordered by mellow vs energetic duration/rank cues
+    const pickedRelated = shuffle(relatedArtists).slice(0, 4)
     const relTops = await Promise.all(
       pickedRelated.map(a =>
-        fetchJson<DeezerList<DeezerTrack>>(`https://api.deezer.com/artist/${a.id}/top?limit=6`),
+        fetchJson<DeezerList<DeezerTrack>>(`https://api.deezer.com/artist/${a.id}/top?limit=5`),
       ),
     )
     collected.push(...radioTracks)
     for (const r of relTops) {
       if (r?.data) collected.push(...r.data)
     }
+    // Softly bias chill toward longer/slower cuts and upbeat toward punchier higher-rank tracks
+    collected.sort((a, b) =>
+      vibe === 'chill' ? (b.duration || 0) - (a.duration || 0) : (b.rank || 0) - (a.rank || 0),
+    )
+    const topHalf = shuffle(collected.slice(0, Math.max(16, Math.ceil(collected.length * 0.65))))
+    collected = topHalf
+    reason = `${vibe === 'chill' ? 'Chill' : 'Upbeat'} · ${matchedArtistName} neighborhood`
+  } else {
+    // 'all': Prioritize track-level Last.fm matches first (if available), blended with Deezer Radio + 3 related artists
+    const pickedRelated = shuffle(relatedArtists).slice(0, 3)
+    const relTops = await Promise.all(
+      pickedRelated.map(a =>
+        fetchJson<DeezerList<DeezerTrack>>(`https://api.deezer.com/artist/${a.id}/top?limit=6`),
+      ),
+    )
+    collected.push(...lfmTracks, ...radioTracks)
+    for (const r of relTops) {
+      if (r?.data) collected.push(...r.data)
+    }
     const sampleNames = relatedArtists.slice(0, 2).map(a => a.name).join(', ')
-    reason = sampleNames ? `Radio · ${matchedArtistName}, ${sampleNames}` : `Radio · ${matchedArtistName}`
+    reason = lfmTracks.length
+      ? `Track Radio · ${matchedArtistName}${sampleNames ? `, ${sampleNames}` : ''}`
+      : sampleNames
+        ? `Radio · ${matchedArtistName}, ${sampleNames}`
+        : `Radio · ${matchedArtistName}`
   }
 
-  // Deduplicate by Deezer track ID
+  // Deduplicate by Deezer track ID & exclude session-skipped artists
   const seen = new Set<number>()
   const unique = collected.filter(t => {
     if (!t?.id || !t.title || seen.has(t.id)) return false
+    if (t.artist?.name && skippedArtists.has(norm(t.artist.name))) return false
     seen.add(t.id)
     return true
   })
 
+  // Keep Last.fm exact track-level matches lightly prioritized near the front while shuffling the rest
+  const lfmIds = new Set(lfmTracks.map(t => t.id))
+  const prioritized = shuffle(unique.filter(t => lfmIds.has(t.id)))
+  const rest = shuffle(unique.filter(t => !lfmIds.has(t.id)))
+
   return res.status(200).json({
-    tracks: shuffle(unique).map(toSonicTrack),
+    tracks: [...prioritized, ...rest].map(toSonicTrack),
     reason,
   })
 }

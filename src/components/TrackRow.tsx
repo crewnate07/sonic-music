@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Heart, ListPlus, Pause, Play, Radio, Trash2 } from 'lucide-react'
+import { Heart, ListPlus, ListStart, Pause, Play, Radio, Trash2 } from 'lucide-react'
 import type { Track } from '../types'
 import { usePlayer } from '../audio/PlayerContext'
 import { useLibrary } from '../state/LibraryContext'
@@ -62,7 +62,10 @@ export default function TrackRow({ t, list, n, onRemove, radioOnPlay = false }: 
             <img src={artOf(t)} alt="" draggable={false} loading="lazy" />
           </span>
           <span className="tr__meta">
-            <span className="tr__title" style={{ display: 'block' }}>{t.title}</span>
+            <span className="tr__title" style={{ display: 'flex', alignItems: 'center' }}>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{t.title}</span>
+              {p.isManuallyQueued(t.id) && <span className="tr__queued-badge mono">Next</span>}
+            </span>
             <span className="tr__artist" style={{ display: 'block' }}>{t.artist}</span>
           </span>
           <span className="tr__tag mono">{t.version !== 'original' ? t.version : ''}</span>
@@ -70,6 +73,15 @@ export default function TrackRow({ t, list, n, onRemove, radioOnPlay = false }: 
         </button>
 
         <div className="tr-actions">
+          <button
+            type="button"
+            className="tr-act"
+            aria-label={`Play ${t.title} next`}
+            title="Play next"
+            onClick={() => p.playNext(t)}
+          >
+            <ListStart size={14} />
+          </button>
           <button
             type="button"
             className="tr-act"

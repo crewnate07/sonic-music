@@ -46,11 +46,13 @@ async function fetchCollaborativeRadio(
   artist: string,
   title: string,
   vibe: RadioVibe,
+  skippedArtists: readonly string[],
   signal?: AbortSignal,
 ): Promise<RadioResult | null> {
   try {
-    const url = `/api/radio?artist=${encodeURIComponent(artist)}&title=${encodeURIComponent(title)}&vibe=${encodeURIComponent(vibe)}`
-    const res = await fetch(url, { signal })
+    const params = new URLSearchParams({ artist, title, vibe })
+    if (skippedArtists.length > 0) params.set('skip', skippedArtists.slice(-8).join(','))
+    const res = await fetch(`/api/radio?${params.toString()}`, { signal })
     if (!res.ok) return null
     const ct = res.headers.get('content-type') || ''
     if (!ct.includes('application/json')) return null
@@ -63,17 +65,15 @@ async function fetchCollaborativeRadio(
 }
 
 /**
- * Collaborative-Filtering Infinite Radio Engine:
- * 1) Primary: Real Deezer Collaborative Filtering Radio + Related Artists (`/api/radio`) —
- *    handles mainstream AND ultra-niche/underground artists cleanly with ZERO mood swings!
+ * Hybrid Track-Level + Collaborative-Filtering Infinite Radio Engine:
+ * 1) Primary: `/api/radio` (Last.fm track.getSimilar + Deezer Collaborative Radio + Skip-Artist filtering)
  * 2) Fallback (local Vite dev without serverless): Curated cluster & genre matching via iTunes.
- * Never uses raw YouTube uploader tags (which often contain spam like "Vibe Music" or "Hotel Room lyrics").
  */
 export async function fetchRadioTracks(
   seed: Track,
   vibe: RadioVibe,
   excludeTracks: readonly Track[],
-  _activeYouTubeId?: string,
+  skippedArtists: readonly string[] = [],
   signal?: AbortSignal,
 ): Promise<RadioResult> {
   const { artist: seedArtist, title: seedTitle } = extractArtistAndTitle(seed)
@@ -105,15 +105,13 @@ export async function fetchRadioTracks(
     })
   }
 
-  // 1. Primary: Real Collaborative Filtering via `/api/radio` (Deezer Artist Radio + Related Artists)
-  if (vibe === 'all' || vibe === 'artist' || vibe === 'discover') {
-    const collab = await fetchCollaborativeRadio(seedArtist, seedTitle, vibe, signal)
-    if (signal?.aborted) return { tracks: [], reason: '' }
-    if (collab && collab.tracks.length > 0) {
-      const picked = filterAndDiversify(collab.tracks, vibe === 'artist' ? 8 : 2)
-      if (picked.length >= 4) {
-        return { tracks: picked, reason: collab.reason }
-      }
+  // 1. Primary: Hybrid Track-Level + Collaborative Filtering via `/api/radio` (works for ALL 5 vibes!)
+  const collab = await fetchCollaborativeRadio(seedArtist, seedTitle, vibe, skippedArtists, signal)
+  if (signal?.aborted) return { tracks: [], reason: '' }
+  if (collab && collab.tracks.length > 0) {
+    const picked = filterAndDiversify(collab.tracks, vibe === 'artist' ? 8 : 2)
+    if (picked.length >= 4) {
+      return { tracks: picked, reason: collab.reason }
     }
   }
 

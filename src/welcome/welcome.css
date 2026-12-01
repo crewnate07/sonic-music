@@ -1263,6 +1263,22 @@ html[data-glass='on'] .lab-scrubber-thumb[data-dragging='true'] {
   transition: width 0.2s linear;
 }
 
+/* Mobile GPU optimization (Helio G99 / touch screens): pure hardware blur instead of heavy SVG backdrop shader */
+@media (max-width: 767px), (pointer: coarse) {
+  html[data-glass='on'] .lg-pill {
+    -webkit-backdrop-filter: blur(10px) saturate(170%);
+    backdrop-filter: blur(10px) saturate(170%);
+  }
+  html[data-glass='on'] .lg-circle {
+    -webkit-backdrop-filter: blur(8px) saturate(170%);
+    backdrop-filter: blur(8px) saturate(170%);
+  }
+  html[data-glass='on'] .lg-loupe {
+    -webkit-backdrop-filter: blur(3px) saturate(175%);
+    backdrop-filter: blur(3px) saturate(175%);
+  }
+}
+
 /* Reduced motion respect */
 @media (prefers-reduced-motion: reduce) {
   .landing,

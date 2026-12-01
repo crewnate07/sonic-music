@@ -51,6 +51,8 @@ interface Ctx {
   setRadioVibe(vibe: RadioVibe): void
   loadMoreRadio(): void
   reshuffleUpcoming(): void
+  playNext(t: Track): void
+  isManuallyQueued(trackId: string): boolean
   removeFromQueue(trackId: string): void
   toggle(): void
   next(): void
@@ -83,6 +85,21 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [radioVibe, setRadioVibeState] = useState<RadioVibe>('all')
   const [radioLoading, setRadioLoading] = useState(false)
   const [radioReason, setRadioReason] = useState('')
+  const [manualIds, setManualIds] = useState<string[]>([])
+  const [toast, setToast] = useState<string | null>(null)
+  const toastTimerRef = useRef<number>()
+  const skippedArtistsRef = useRef<string[]>([])
+  const timeRef = useRef(0)
+  const durationRef = useRef(0)
+
+  timeRef.current = time
+  durationRef.current = duration
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg)
+    window.clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2200)
+  }, [])
 
   const [activeSource, setActiveSource] = useState<ActiveSource>('idle')
   const [youtubeVideoId, setYoutubeVideoId] = useState<string>()
@@ -281,7 +298,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           seed,
           vibe,
           base,
-          youtubeVideoIdRef.current || seed.youtubeId,
+          skippedArtistsRef.current,
           ac.signal,
         )
         if (ac.signal.aborted) return
@@ -321,6 +338,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       const token = ++loadTokenRef.current
 
       setTrack(t)
+      setManualIds(prev => (prev.includes(t.id) ? prev.filter(id => id !== t.id) : prev))
       setError(undefined)
       setTime(0)
       setDuration(t.duration || 0)
@@ -468,8 +486,39 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     [setAutoplay, fillRadioQueue],
   )
 
+  const playNext = useCallback(
+    (t: Track) => {
+      const cur = trackRef.current
+      if (!cur) {
+        originalQueueRef.current = [t]
+        setQueue([t])
+        load(t)
+        return
+      }
+      if (cur.id === t.id) {
+        showToast('Already playing')
+        return
+      }
+      setQueue(prev => {
+        const cleaned = prev.filter(x => x.id !== t.id)
+        const curIdx = cleaned.findIndex(x => x.id === cur.id)
+        const insertAt = curIdx >= 0 ? curIdx + 1 : 0
+        const nextQ = [...cleaned.slice(0, insertAt), t, ...cleaned.slice(insertAt)]
+        originalQueueRef.current = nextQ
+        return nextQ
+      })
+      setManualIds(prev => (prev.includes(t.id) ? prev : [...prev, t.id]))
+      showToast(`Playing next · ${t.title}`)
+    },
+    [load, showToast],
+  )
+
+  const manualSet = useMemo(() => new Set(manualIds), [manualIds])
+  const isManuallyQueued = useCallback((id: string) => manualSet.has(id), [manualSet])
+
   const removeFromQueue = useCallback((trackId: string) => {
     setQueue(prev => prev.filter(t => t.id !== trackId))
+    setManualIds(prev => prev.filter(id => id !== trackId))
     originalQueueRef.current = originalQueueRef.current.filter(t => t.id !== trackId)
   }, [])
 
@@ -648,6 +697,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       setRadioVibe,
       loadMoreRadio,
       reshuffleUpcoming,
+      playNext,
+      isManuallyQueued,
       removeFromQueue,
       toggle: () => {
         if (!track) return
@@ -659,7 +710,16 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         if (audioEl.paused) audioEl.play().catch(() => {})
         else audioEl.pause()
       },
-      next: () => step(1),
+      next: () => {
+        // Skip-aware feedback: quickly skipping a track (<15s) penalizes its artist for this session
+        const cur = trackRef.current
+        if (cur && timeRef.current > 0.5 && timeRef.current < 15 && durationRef.current > 45) {
+          if (!skippedArtistsRef.current.includes(cur.artist)) {
+            skippedArtistsRef.current = [...skippedArtistsRef.current.slice(-7), cur.artist]
+          }
+        }
+        step(1)
+      },
       prev: () => {
         if (time > 3) {
           if (activeSource === 'youtube' && ytPlayerRef.current) ytPlayerRef.current.seekTo(0, true)
@@ -715,6 +775,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       setRadioVibe,
       loadMoreRadio,
       reshuffleUpcoming,
+      playNext,
+      isManuallyQueued,
       removeFromQueue,
       step,
       toggleShuffle,
@@ -746,6 +808,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         </div>
         <div ref={ytHostRef} className="yt-pip__frame" />
       </div>
+
+      {toast && (
+        <div className="toast lg-pill" role="status" aria-live="polite">
+          {toast}
+        </div>
+      )}
     </C.Provider>
   )
 }
