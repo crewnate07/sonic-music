@@ -40,7 +40,7 @@ function readAudioDuration(url: string): Promise<number> {
 
 export default function DownloadPage({ onOpenSettings }: { onOpenSettings: () => void }) {
   const player = usePlayer()
-  const [mode, setMode] = useState<Mode>('youtube')
+  const [mode, setMode] = useState<Mode>('local')
   const seg = useLens(mode)
 
   // YouTube Music official search state

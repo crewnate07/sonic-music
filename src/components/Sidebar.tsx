@@ -1,4 +1,4 @@
-import { Home, Library, ListMusic, Moon, Plus, Search, Settings, Sun, Tv, type LucideIcon } from 'lucide-react'
+import { FolderOpen, Home, Library, ListMusic, Moon, Plus, Search, Settings, Sun, type LucideIcon } from 'lucide-react'
 import { useTheme } from '../theme/ThemeContext'
 import { usePlayer } from '../audio/PlayerContext'
 import { useLibrary } from '../state/LibraryContext'
@@ -9,8 +9,8 @@ export type View = 'home' | 'search' | 'library' | 'playlists' | 'downloads' | '
 
 type Item = [View, string, LucideIcon]
 const browse: Item[] = [['home', 'Home', Home], ['search', 'Search', Search]]
-const yours: Item[] = [['library', 'Library', Library], ['playlists', 'Playlists', ListMusic], ['downloads', 'YouTube', Tv]]
-const tabs: Item[] = [['home', 'Home', Home], ['library', 'Library', Library], ['playlists', 'Playlists', ListMusic], ['downloads', 'YouTube', Tv]]
+const yours: Item[] = [['library', 'Library', Library], ['playlists', 'Playlists', ListMusic], ['downloads', 'Local & Link', FolderOpen]]
+const tabs: Item[] = [['home', 'Home', Home], ['library', 'Library', Library], ['playlists', 'Playlists', ListMusic], ['downloads', 'Local', FolderOpen]]
 
 interface Props {
   view: View

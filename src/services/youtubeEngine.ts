@@ -182,18 +182,65 @@ const hashHue = (str: string): number => {
 }
 
 const searchCache = new Map<string, Track[]>()
+const YT_SEARCH_STORAGE = 'sonic:yt-search-cache:v1'
+
+function readSearchStorage(): Record<string, { ts: number; tracks: Track[] }> {
+  try {
+    const raw = localStorage.getItem(YT_SEARCH_STORAGE)
+    return raw ? (JSON.parse(raw) as Record<string, { ts: number; tracks: Track[] }>) : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeSearchStorage(key: string, tracks: Track[]) {
+  try {
+    const store = readSearchStorage()
+    store[key] = { ts: Date.now(), tracks }
+    const entries = Object.entries(store)
+    const trimmed = entries.length > 60 ? Object.fromEntries(entries.slice(-60)) : store
+    localStorage.setItem(YT_SEARCH_STORAGE, JSON.stringify(trimmed))
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Parses ISO 8601 YouTube duration ("PT3M57S" -> 237 seconds). */
+function parseIsoDuration(iso?: string): number {
+  if (!iso) return 0
+  const m = iso.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/)
+  if (!m) return 0
+  return (Number(m[1] || 0) * 3600) + (Number(m[2] || 0) * 60) + Number(m[3] || 0)
+}
+
+function detectVersion(title: string): Track['version'] {
+  const s = title.toLowerCase()
+  if (/slowed|reverb/.test(s)) return 'slowed'
+  if (/sped[\s-]?up|nightcore/.test(s)) return 'sped-up'
+  if (/remix|edit|flip|bootleg/.test(s)) return 'remix'
+  if (/live|concert|session|acoustic/.test(s)) return 'live'
+  if (/instrumental|karaoke/.test(s)) return 'instrumental'
+  return 'original'
+}
 
 /**
  * Searches official YouTube Music catalog via YouTube Data API v3 (embeddable music videos).
- * Results carry `youtubeId` so clicking any track streams the FULL original song via Official IFrame Player.
+ * Uses persistent localStorage cache (24h TTL) to protect daily quota, plus a single 1-unit
+ * `videos.list` batch call to attach exact real track durations (`3:57`, `2:48`, etc.).
  */
 export async function searchYouTubeCatalog(query: string, signal?: AbortSignal): Promise<Track[]> {
   const clean = query.trim()
   if (!clean) return []
 
   const key = clean.toLowerCase()
-  const hit = searchCache.get(key)
-  if (hit) return hit
+  const memHit = searchCache.get(key)
+  if (memHit) return memHit
+
+  const persisted = readSearchStorage()[key]
+  if (persisted && Date.now() - persisted.ts < 24 * 60 * 60 * 1000 && persisted.tracks.length > 0) {
+    searchCache.set(key, persisted.tracks)
+    return persisted.tracks
+  }
 
   const apiKey = getYouTubeApiKey()
   if (!apiKey) {
@@ -205,7 +252,7 @@ export async function searchYouTubeCatalog(query: string, signal?: AbortSignal):
   url.searchParams.set('type', 'video')
   url.searchParams.set('videoEmbeddable', 'true')
   url.searchParams.set('videoCategoryId', '10')
-  url.searchParams.set('maxResults', '16')
+  url.searchParams.set('maxResults', '18')
   url.searchParams.set('q', clean)
   url.searchParams.set('key', apiKey)
 
@@ -228,31 +275,57 @@ export async function searchYouTubeCatalog(query: string, signal?: AbortSignal):
     }>
   }
 
-  const tracks: Track[] = (data.items ?? [])
-    .filter(it => it.id?.videoId && it.snippet?.title)
-    .map(it => {
-      const id = it.id!.videoId!
-      const title = decodeHtml(it.snippet!.title!)
-      const rawChannel = decodeHtml(it.snippet!.channelTitle || 'YouTube Music')
-      const artist = rawChannel.replace(/\s*-\s*Topic$/i, '')
-      const artwork =
-        it.snippet?.thumbnails?.high?.url ||
-        it.snippet?.thumbnails?.medium?.url ||
-        `https://i.ytimg.com/vi/${id}/hqdefault.jpg`
-      return {
-        id: `yt-${id}`,
-        title,
-        artist,
-        duration: 0,
-        hue: hashHue(`${id}${artist}`),
-        version: 'original',
-        src: '',
-        youtubeId: id,
-        artwork,
-      }
-    })
+  const rawItems = (data.items ?? []).filter(it => it.id?.videoId && it.snippet?.title)
 
-  searchCache.set(key, tracks)
+  // Single 1-unit batch call to attach exact durations for all search results!
+  const durations = new Map<string, number>()
+  const ids = rawItems.map(it => it.id!.videoId!).join(',')
+  if (ids) {
+    try {
+      const dUrl = new URL('https://www.googleapis.com/youtube/v3/videos')
+      dUrl.searchParams.set('part', 'contentDetails')
+      dUrl.searchParams.set('id', ids)
+      dUrl.searchParams.set('key', apiKey)
+      const dRes = await fetch(dUrl.toString(), { signal })
+      if (dRes.ok) {
+        const dData = (await dRes.json()) as {
+          items?: Array<{ id?: string; contentDetails?: { duration?: string } }>
+        }
+        for (const item of dData.items ?? []) {
+          if (item.id) durations.set(item.id, parseIsoDuration(item.contentDetails?.duration))
+        }
+      }
+    } catch {
+      /* keep 0 fallback if duration call fails */
+    }
+  }
+
+  const tracks: Track[] = rawItems.map(it => {
+    const id = it.id!.videoId!
+    const title = decodeHtml(it.snippet!.title!)
+    const rawChannel = decodeHtml(it.snippet!.channelTitle || 'YouTube Music')
+    const artist = rawChannel.replace(/\s*-\s*Topic$/i, '')
+    const artwork =
+      it.snippet?.thumbnails?.high?.url ||
+      it.snippet?.thumbnails?.medium?.url ||
+      `https://i.ytimg.com/vi/${id}/hqdefault.jpg`
+    return {
+      id: `yt-${id}`,
+      title,
+      artist,
+      duration: durations.get(id) || 0,
+      hue: hashHue(`${id}${artist}`),
+      version: detectVersion(title),
+      src: '',
+      youtubeId: id,
+      artwork,
+    }
+  })
+
+  if (tracks.length > 0) {
+    searchCache.set(key, tracks)
+    writeSearchStorage(key, tracks)
+  }
   return tracks
 }
 

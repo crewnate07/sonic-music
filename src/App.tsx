@@ -110,9 +110,14 @@ export default function App() {
     const t = setTimeout(() => {
       setQ(input)
       if (input.trim()) setView('search')
-    }, 320)
+    }, 650)
     return () => clearTimeout(t)
   }, [input])
+
+  const submitSearchNow = useCallback((val: string) => {
+    setQ(val)
+    if (val.trim()) setView('search')
+  }, [])
 
   useEffect(() => {
     provider.suggest(input).then(setSug).catch(() => setSug([]))
@@ -176,9 +181,15 @@ export default function App() {
                       list="sug"
                       value={input}
                       onChange={e => setInput(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          submitSearchNow(input)
+                        }
+                      }}
                       onFocus={() => setView('search')}
-                      placeholder="Search songs or artists"
-                      aria-label="Search"
+                      placeholder="Search YouTube Music"
+                      aria-label="Search YouTube Music"
                     />
                     <datalist id="sug">{sug.map(s => <option key={s} value={s} />)}</datalist>
                     <kbd className="mono" aria-hidden="true">/</kbd>
@@ -199,7 +210,7 @@ export default function App() {
                     {v => (
                       <>
                         {v === 'home' && <Home onOpenNowPlaying={openNow} />}
-                        {v === 'search' && <Search q={q} input={input} onInputChange={setInput} />}
+                        {v === 'search' && <Search q={q} input={input} onInputChange={setInput} onSubmitNow={submitSearchNow} />}
                         {v === 'downloads' && <Download onOpenSettings={() => setSettings(true)} />}
                         {v === 'library' && <Library onBrowse={() => go('home')} />}
                         {v === 'playlists' && (
