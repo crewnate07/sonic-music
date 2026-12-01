@@ -1,6 +1,6 @@
-// Vercel Serverless Function: Hybrid Track-Level + Collaborative-Filtering Radio Engine
-// Layer 1 (when LASTFM_API_KEY env is configured): Last.fm `track.getSimilar` (true track-to-track human co-listening!)
-// Layer 2 (always active, zero key): Deezer Collaborative Artist Radio + Related Artists + BPM-aware mood filtering
+// Vercel Serverless Function: 100% Free, Zero-Key Hybrid Track-Level + Collaborative-Filtering Radio Engine
+// Layer 1: MusicBrainz + ListenBrainz `similar-recordings` (true track-to-track human co-listening, zero API key!)
+// Layer 2: Deezer Collaborative Artist Radio + Related Artists + mood ordering (zero API key!)
 // Layer 3: Real-time skip-artist exclusion so quickly skipped (<15s) artists are dropped from upcoming queue.
 
 interface DeezerArtist {
@@ -29,11 +29,14 @@ interface DeezerList<T> {
   data?: T[]
 }
 
-interface LastFmSimilarTrack {
-  name?: string
-  match?: number | string
-  artist?: { name?: string }
+interface ListenBrainzSimilarRecording {
+  recording_name?: string
+  artist_name?: string
+  score?: number
 }
+
+const LB_ALGO = 'session_based_days_9000_session_300_contribution_5_threshold_15_limit_50_skip_30'
+const MB_UA = 'SonicMusic/2.0 (https://sonic-music-one.vercel.app)'
 
 const hashHue = (str: string): number => {
   let h = 0
@@ -41,9 +44,9 @@ const hashHue = (str: string): number => {
   return Math.abs(h) % 360
 }
 
-async function fetchJson<T>(url: string): Promise<T | null> {
+async function fetchJson<T>(url: string, headers: Record<string, string> = {}): Promise<T | null> {
   try {
-    const res = await fetch(url, { headers: { Accept: 'application/json' } })
+    const res = await fetch(url, { headers: { Accept: 'application/json', ...headers } })
     if (!res.ok) return null
     return (await res.json()) as T
   } catch {
@@ -88,22 +91,29 @@ function toSonicTrack(d: DeezerTrack) {
   }
 }
 
-/** Optional Layer 1: Last.fm Track-to-Track Similar Tracks (enabled automatically if LASTFM_API_KEY is set on Vercel). */
-async function fetchLastFmSimilarTracks(artist: string, title: string): Promise<DeezerTrack[]> {
-  const key = (process.env.LASTFM_API_KEY || '').trim()
-  if (!key || !artist || !title) return []
+/**
+ * Layer 1 (Zero Key): MusicBrainz recording MBID lookup -> ListenBrainz Labs `similar-recordings`
+ * Returns genuine track-to-track human co-listening matches resolved to Deezer HD metadata.
+ */
+async function fetchListenBrainzSimilarTracks(artist: string, title: string): Promise<DeezerTrack[]> {
+  if (!artist || !title) return []
 
-  const url = `https://ws.audioscrobbler.com/2.0/?method=track.getSimilar&artist=${encodeURIComponent(artist)}&track=${encodeURIComponent(title)}&limit=18&autocorrect=1&api_key=${encodeURIComponent(key)}&format=json`
-  const data = await fetchJson<{ similartracks?: { track?: LastFmSimilarTrack[] } }>(url)
-  const items = (data?.similartracks?.track ?? []).filter(t => t.name && t.artist?.name)
+  const mbQuery = `recording:"${title.replace(/"/g, '')}" AND artist:"${artist.replace(/"/g, '')}"`
+  const mbUrl = `https://musicbrainz.org/ws/2/recording/?query=${encodeURIComponent(mbQuery)}&limit=3&fmt=json`
+  const mb = await fetchJson<{ recordings?: Array<{ id?: string }> }>(mbUrl, { 'User-Agent': MB_UA })
+  const mbid = mb?.recordings?.[0]?.id
+  if (!mbid) return []
+
+  const lbUrl = `https://labs.api.listenbrainz.org/similar-recordings/json?recording_mbids=${encodeURIComponent(mbid)}&algorithm=${LB_ALGO}`
+  const similar = await fetchJson<ListenBrainzSimilarRecording[]>(lbUrl)
+  const items = (similar ?? []).filter(t => t.recording_name && t.artist_name)
   if (!items.length) return []
 
-  // Resolve top 10 Last.fm track-level matches to Deezer metadata (HD artwork + duration + preview)
   const resolved = await Promise.all(
-    shuffle(items)
-      .slice(0, 10)
+    shuffle(items.slice(0, 20))
+      .slice(0, 8)
       .map(async item => {
-        const q = `${item.artist!.name} ${item.name}`
+        const q = `${item.artist_name} ${item.recording_name}`
         const dz = await fetchJson<DeezerList<DeezerTrack>>(
           `https://api.deezer.com/search/track?q=${encodeURIComponent(q)}&limit=1`,
         )
@@ -135,7 +145,7 @@ export default async function handler(req: any, res: any) {
   const primaryArtist = cleanQuery(rawArtist)
   const cleanTitle = rawTitle.replace(/\s*[\[(][^)\]]*[\])]/g, '').trim()
 
-  // 1. Resolve exact seed track + artist ID on Deezer AND optionally query Last.fm track.getSimilar in parallel
+  // 1. Resolve exact seed track + artist ID on Deezer AND query ListenBrainz track-to-track similarity in parallel
   const [trackSearch, lfmTracks] = await Promise.all([
     primaryArtist && cleanTitle
       ? fetchJson<DeezerList<DeezerTrack>>(
@@ -143,7 +153,7 @@ export default async function handler(req: any, res: any) {
         )
       : Promise.resolve(null),
     vibe === 'all' || vibe === 'discover'
-      ? fetchLastFmSimilarTracks(primaryArtist, cleanTitle)
+      ? fetchListenBrainzSimilarTracks(primaryArtist, cleanTitle)
       : Promise.resolve([]),
   ])
 
