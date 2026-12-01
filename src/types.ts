@@ -10,6 +10,9 @@ export interface Track {
   artwork?: string
   downloadUrl?: string
   downloadAllowed?: boolean
+  youtubeId?: string
+  isFullStream?: boolean
+  genre?: string
 }
 /** Adapter: ganti MockProvider dengan klien API sungguhan tanpa mengubah UI. */
 export interface MusicProvider {

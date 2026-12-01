@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Settings, Search as SearchIcon } from 'lucide-react'
+import { Search as SearchIcon, Settings } from 'lucide-react'
 import { PlayerProvider, usePlayer } from './audio/PlayerContext'
+import { LibraryProvider, useLibrary } from './state/LibraryContext'
 import { provider } from './services/mockProvider'
 import Sidebar, { type View } from './components/Sidebar'
 import PlayerBar from './components/PlayerBar'
@@ -10,39 +11,113 @@ import Welcome from './welcome/Welcome'
 import { markWelcomeSeen, shouldShowWelcome } from './welcome/welcomeState'
 import Home from './pages/Home'
 import Search from './pages/Search'
+import Library from './pages/Library'
+import Playlists from './pages/Playlists'
 import Download from './pages/Download'
 import NowPlaying from './pages/NowPlaying'
 import PageTransition from './components/PageTransition'
-import { useLiquidPointer } from './hooks/useLiquidPointer'
+import { LiquidGlassDefs } from './components/LiquidGlassDefs'
+import { useGlassPhysics } from './hooks/useGlassPhysics'
 
-function Soon({ name }: { name: string }) {
-  return <p className="py-24 text-center text-white/50">{name} dikerjakan di tahap berikutnya.</p>
-}
+/** The playing track's hue tints ambient glass caustics, and each play is recorded in Recent history. */
+function PlaybackObserver() {
+  const track = usePlayer().track
+  const { recordPlay } = useLibrary()
+  const hue = track?.hue
 
-/** Warna sampul lagu yang sedang diputar menjadi rona cahaya latar, sehingga kaca di atasnya ikut berubah warna. */
-function AmbientHue() {
-  const hue = usePlayer().track?.hue
   useEffect(() => {
     const r = document.documentElement.style
-    if (hue === undefined) r.removeProperty('--hue'); else r.setProperty('--hue', String(hue))
+    if (hue === undefined) r.removeProperty('--hue')
+    else r.setProperty('--hue', String(hue))
     return () => { r.removeProperty('--hue') }
   }, [hue])
+
+  useEffect(() => {
+    if (track) recordPlay(track)
+  }, [track, recordPlay])
+
   return null
 }
 
+/** Global keyboard shortcuts: Space play/pause, ←/→ seek 5s, / focus search, L like, Shift+N Now Playing. */
+function Shortcuts({ enabled, onSearch, onOpenNow }: { enabled: boolean; onSearch: () => void; onOpenNow: () => void }) {
+  const p = usePlayer()
+  const lib = useLibrary()
+  const pRef = useRef(p); pRef.current = p
+  const lRef = useRef(lib); lRef.current = lib
+
+  useEffect(() => {
+    if (!enabled) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      const el = e.target as HTMLElement
+      if (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)) return
+      const pl = pRef.current
+      if (e.key === ' ' && el.tagName !== 'BUTTON' && el.tagName !== 'A') { e.preventDefault(); pl.toggle() }
+      else if (e.key === 'ArrowRight' && pl.track) { e.preventDefault(); pl.seek(Math.min(pl.duration || 0, pl.time + 5)) }
+      else if (e.key === 'ArrowLeft' && pl.track) { e.preventDefault(); pl.seek(Math.max(0, pl.time - 5)) }
+      else if (e.key === '/') { e.preventDefault(); onSearch() }
+      else if ((e.key === 'l' || e.key === 'L') && pl.track) { e.preventDefault(); lRef.current.toggleLike(pl.track) }
+      else if (e.key === 'N' && e.shiftKey && pl.track) { onOpenNow() }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [enabled, onSearch, onOpenNow])
+  return null
+}
+
+/** True while the user scrolls down past the fold; false again as soon as they scroll up. */
+function useScrollCompact() {
+  const [compact, setCompact] = useState(false)
+  useEffect(() => {
+    let last = window.scrollY
+    let raf = 0
+    const onScroll = () => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(() => {
+        const y = window.scrollY
+        if (Math.abs(y - last) < 6) return
+        setCompact(y > 120 && y > last)
+        last = y
+      })
+    }
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => { window.removeEventListener('scroll', onScroll); cancelAnimationFrame(raf) }
+  }, [])
+  return compact
+}
+
 export default function App() {
-  useLiquidPointer() // kilau & rim light kaca mengikuti kursor (aktif hanya saat Liquid Glass ON)
   const [view, setView] = useState<View>('home')
-  const [input, setInput] = useState(''); const [q, setQ] = useState(''); const [sug, setSug] = useState<string[]>([])
-  // Status Welcome hidup di sini (di atas pergantian `view`), jadi berpindah halaman tidak pernah memunculkannya lagi.
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null)
+  const [nowOpen, setNowOpen] = useState(false)
+  const [input, setInput] = useState('')
+  const [q, setQ] = useState('')
+  const [sug, setSug] = useState<string[]>([])
   const [welcome, setWelcome] = useState(shouldShowWelcome)
   const [settings, setSettings] = useState(false)
-  const shell = useRef<HTMLDivElement>(null); const main = useRef<HTMLElement>(null); const wasWelcome = useRef(welcome)
+  const compact = useScrollCompact()
 
-  useEffect(() => { const t = setTimeout(() => { setQ(input); if (input.trim()) setView(v => (v === 'now' ? v : 'search')) }, 350); return () => clearTimeout(t) }, [input])
-  useEffect(() => { provider.suggest(input).then(setSug).catch(() => setSug([])) }, [input])
+  const shell = useRef<HTMLDivElement>(null)
+  const main = useRef<HTMLElement>(null)
+  const wasWelcome = useRef(welcome)
+  const searchRef = useRef<HTMLInputElement>(null)
 
-  // Selama Welcome tampil, aplikasi di belakangnya tidak bisa difokus/dibaca screen reader dan scroll dikunci.
+  // Activate pointer-reactive Fresnel rim highlights & specular light across in-app Liquid Glass chrome
+  useGlassPhysics(!welcome)
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setQ(input)
+      if (input.trim()) setView('search')
+    }, 320)
+    return () => clearTimeout(t)
+  }, [input])
+
+  useEffect(() => {
+    provider.suggest(input).then(setSug).catch(() => setSug([]))
+  }, [input])
+
   useEffect(() => {
     if (shell.current) shell.current.inert = welcome
     document.documentElement.style.overflow = welcome ? 'hidden' : ''
@@ -51,41 +126,112 @@ export default function App() {
     return () => { document.documentElement.style.overflow = '' }
   }, [welcome])
 
+  const go = useCallback((v: View) => {
+    setView(v)
+    window.scrollTo({ top: 0 })
+  }, [])
+
+  const focusSearch = useCallback(() => {
+    setView('search')
+    requestAnimationFrame(() => searchRef.current?.focus())
+  }, [])
+
+  const openNow = useCallback(() => setNowOpen(true), [])
+  const closeNow = useCallback(() => setNowOpen(false), [])
   const welcomeDone = useCallback(() => setWelcome(false), [])
   const closeSettings = useCallback(() => setSettings(false), [])
 
   return (
-    <PasswordGate>
-      <PlayerProvider>
-        <AmbientHue />
-        <div ref={shell} aria-hidden={welcome || undefined}>
-          <Sidebar view={view} go={setView} onSettings={() => setSettings(true)} />
-        <div className="pb-48 md:pb-32 md:pl-60">
-          <header className="surface-bar bar-top sticky top-0 z-20 flex items-center gap-3 px-4 py-3 md:px-8">
-            <label className="surface-input flex max-w-xl flex-1 items-center gap-2 rounded-full bg-white/[.07] px-4 py-2 transition focus-within:ring-2 focus-within:ring-accent">
-              <SearchIcon size={18} className="text-white/60" />
-              <input list="sug" value={input} onChange={e => setInput(e.target.value)} placeholder="Cari judul atau artis" aria-label="Cari" className="w-full bg-transparent text-sm outline-none placeholder:text-white/55" />
-              <datalist id="sug">{sug.map(s => <option key={s} value={s} />)}</datalist>
-            </label>
-            <button aria-label="Pengaturan" aria-haspopup="dialog" onClick={() => setSettings(true)} className="ctl ml-auto flex items-center gap-2 rounded-full p-2 text-white/75 hover:bg-white/10 sm:px-4"><Settings size={20} /><span className="hidden text-sm font-medium sm:inline">Pengaturan</span></button>
-          </header>
-          <main ref={main} tabIndex={-1} className="px-4 py-4 outline-none md:px-8">
-            <PageTransition view={view}>
-              {v => <>
-                {v === 'home' && <Home />}
-                {v === 'search' && <Search q={q} />}
-                {v === 'downloads' && <Download />}
-                {(v === 'library' || v === 'playlists') && <Soon name={v} />}
-              </>}
-            </PageTransition>
-          </main>
-        </div>
-        <PlayerBar onOpen={() => setView('now')} />
-        {view === 'now' && <NowPlaying close={() => setView('home')} />}
-      </div>
-      {settings && <SettingsModal onClose={closeSettings} onReplayWelcome={() => { setSettings(false); setWelcome(true) }} />}
-      {welcome && <Welcome onEnter={markWelcomeSeen} onDone={welcomeDone} />}
-    </PlayerProvider>
-    </PasswordGate>
+    <>
+      <LiquidGlassDefs />
+      <PasswordGate>
+        <LibraryProvider>
+          <PlayerProvider>
+            <PlaybackObserver />
+            <Shortcuts enabled={!welcome && !settings} onSearch={focusSearch} onOpenNow={openNow} />
+
+            {/* Subtle studio ambient caustic layer behind floating glass chrome */}
+            <div className="app-ambient" aria-hidden="true">
+              <span className="app-ambient__orb app-ambient__orb--a" />
+              <span className="app-ambient__orb app-ambient__orb--b" />
+            </div>
+
+            <div ref={shell} className="app" aria-hidden={welcome || undefined}>
+              <Sidebar
+                view={view}
+                go={go}
+                onSearch={focusSearch}
+                onSettings={() => setSettings(true)}
+                selectedPlaylistId={selectedPlaylistId}
+                onOpenPlaylist={setSelectedPlaylistId}
+                compact={compact}
+              />
+
+              <div className="app-main">
+                <div className="topbar" data-view={view}>
+                  <label className="search-pill lg-pill lg-live">
+                    <SearchIcon size={17} aria-hidden="true" />
+                    <input
+                      ref={searchRef}
+                      list="sug"
+                      value={input}
+                      onChange={e => setInput(e.target.value)}
+                      onFocus={() => setView('search')}
+                      placeholder="Search songs or artists"
+                      aria-label="Search"
+                    />
+                    <datalist id="sug">{sug.map(s => <option key={s} value={s} />)}</datalist>
+                    <kbd className="mono" aria-hidden="true">/</kbd>
+                  </label>
+                  <button
+                    type="button"
+                    aria-label="Settings"
+                    aria-haspopup="dialog"
+                    onClick={() => setSettings(true)}
+                    className="topbar__settings lg-circle lg-live"
+                  >
+                    <Settings size={19} />
+                  </button>
+                </div>
+
+                <main ref={main} tabIndex={-1} className="app-content">
+                  <PageTransition view={view}>
+                    {v => (
+                      <>
+                        {v === 'home' && <Home onOpenNowPlaying={openNow} />}
+                        {v === 'search' && <Search q={q} input={input} onInputChange={setInput} />}
+                        {v === 'downloads' && <Download onOpenSettings={() => setSettings(true)} />}
+                        {v === 'library' && <Library onBrowse={() => go('home')} />}
+                        {v === 'playlists' && (
+                          <Playlists
+                            selectedId={selectedPlaylistId}
+                            onSelect={setSelectedPlaylistId}
+                            onBrowse={() => go('search')}
+                          />
+                        )}
+                      </>
+                    )}
+                  </PageTransition>
+                </main>
+              </div>
+
+              <PlayerBar onOpen={openNow} compact={compact} />
+            </div>
+
+            {nowOpen && <NowPlaying close={closeNow} />}
+            {settings && (
+              <SettingsModal
+                onClose={closeSettings}
+                onReplayWelcome={() => {
+                  setSettings(false)
+                  setWelcome(true)
+                }}
+              />
+            )}
+            {welcome && <Welcome onEnter={markWelcomeSeen} onDone={welcomeDone} />}
+          </PlayerProvider>
+        </LibraryProvider>
+      </PasswordGate>
+    </>
   )
 }

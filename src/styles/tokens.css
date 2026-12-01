@@ -1,0 +1,479 @@
+/* ==========================================================================
+   Sonic Design Tokens — True Liquid Glass (Living Optical Edition)
+   One token system shared by Password Gate, Landing and the Player app.
+   html[data-surface="light|dark"]  → Daylight / Dark OLED
+   html[data-glass="on|off"]        → True Liquid Glass / Classic solid
+   ========================================================================== */
+
+@property --gx {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 20%;
+}
+@property --gy {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 0%;
+}
+@property --glit {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+
+:root,
+html[data-surface='light'] {
+  color-scheme: light;
+  --bg: #f5f5f7;
+  --bg-rgb: 245 245 247;
+  --surface: #ffffff;
+  --surface-2: #ececf0;
+  --fg-rgb: 17 17 19;
+  --ink: #111113;
+  --ink-2: #52525b;
+  --ink-3: #86868b;
+  --line: rgba(17, 17, 19, 0.09);
+  --line-strong: rgba(17, 17, 19, 0.16);
+  --accent: #fa233b;
+  --accent-rgb: 250 35 59;
+  --hue: 353;
+
+  --lg-tint: rgba(255, 255, 255, 0.42);
+  --lg-tint-strong: rgba(255, 255, 255, 0.58);
+  --lg-rim: rgba(255, 255, 255, 0.76);
+  --lg-spec-top: rgba(255, 255, 255, 0.98);
+  --lg-spec-bot: rgba(255, 255, 255, 0.4);
+  --lg-shadow: 0 16px 42px -12px rgba(0, 0, 0, 0.14), 0 2px 10px -2px rgba(0, 0, 0, 0.06);
+  --lg-inner-shade: rgba(17, 17, 19, 0.05);
+  --lg-active-pill: rgba(255, 255, 255, 0.68);
+  --lg-cta-bg: #111113;
+  --lg-cta-fg: #ffffff;
+  --lg-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0.05) 42%, rgba(255, 255, 255, 0) 68%, rgba(255, 255, 255, 0.16) 100%);
+  --lg-spot-core: rgba(255, 255, 255, 0.95);
+  --lg-spot-body: rgba(255, 255, 255, 0.34);
+
+  --spring-snappy: cubic-bezier(0.22, 1.32, 0.36, 1);
+  --spring-elastic: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --spring-calm: cubic-bezier(0.16, 1, 0.3, 1);
+  --sidebar-w: 252px;
+  --tab-h: 62px;
+}
+
+@supports (transition-timing-function: linear(0, 1)) {
+  :root,
+  html[data-surface='light'],
+  html[data-surface='dark'] {
+    --spring-elastic: linear(
+      0, 0.009, 0.035 2.1%, 0.141 4.4%, 0.723 12.9%, 0.938 16.7%, 1.017, 1.077,
+      1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%, 1.129 32.8%, 1.051 39.6%,
+      1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%, 0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1
+    );
+  }
+}
+
+html[data-surface='dark'] {
+  color-scheme: dark;
+  --bg: #050507;
+  --bg-rgb: 5 5 7;
+  --surface: #0e0e11;
+  --surface-2: #17171c;
+  --fg-rgb: 245 245 247;
+  --ink: #f5f5f7;
+  --ink-2: #a1a1aa;
+  --ink-3: #6e6e73;
+  --line: rgba(255, 255, 255, 0.09);
+  --line-strong: rgba(255, 255, 255, 0.18);
+
+  --lg-tint: rgba(24, 24, 30, 0.44);
+  --lg-tint-strong: rgba(34, 34, 42, 0.58);
+  --lg-rim: rgba(255, 255, 255, 0.2);
+  --lg-spec-top: rgba(255, 255, 255, 0.52);
+  --lg-spec-bot: rgba(255, 255, 255, 0.12);
+  --lg-shadow: 0 24px 58px -12px rgba(0, 0, 0, 0.74), 0 4px 14px -2px rgba(0, 0, 0, 0.46);
+  --lg-inner-shade: rgba(255, 255, 255, 0.06);
+  --lg-active-pill: rgba(255, 255, 255, 0.14);
+  --lg-cta-bg: #f5f5f7;
+  --lg-cta-fg: #09090b;
+  --lg-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.025) 40%, rgba(255, 255, 255, 0) 70%, rgba(255, 255, 255, 0.07) 100%);
+  --lg-spot-core: rgba(255, 255, 255, 0.78);
+  --lg-spot-body: rgba(255, 255, 255, 0.14);
+}
+
+/* ---------- Typography helpers ---------- */
+.mono {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.serif {
+  font-family: 'Instrument Serif', Georgia, serif;
+  font-style: italic;
+  font-weight: 400;
+  letter-spacing: -0.01em;
+}
+
+/* ---------- Bespoke Sonic Logo animation ---------- */
+.sonic-logo {
+  flex-shrink: 0;
+  display: block;
+}
+.sonic-logo__core {
+  transform-origin: 18px 18px;
+  transition: transform 0.35s var(--spring-snappy);
+}
+.sonic-logo--playing .sonic-logo__core {
+  animation: sonic-core-pulse 1.9s ease-in-out infinite;
+}
+@keyframes sonic-core-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.26); opacity: 0.78; }
+}
+
+/* ---------- Animated equalizer ---------- */
+.eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 12px;
+}
+.eq i {
+  display: block;
+  width: 2px;
+  border-radius: 99px;
+  background: var(--accent);
+  transform-origin: bottom;
+  animation: eq-bounce 0.9s ease-in-out infinite alternate;
+}
+.eq i:nth-child(1) { height: 5px; }
+.eq i:nth-child(2) { height: 12px; animation-delay: 0.2s; }
+.eq i:nth-child(3) { height: 8px; animation-delay: 0.4s; }
+@keyframes eq-bounce {
+  from { transform: scaleY(0.35); }
+  to { transform: scaleY(1); }
+}
+
+/* ==========================================================================
+   RESTRAINED STUDIO AMBIENT CAUSTIC LAYER (App only, never gaudy neon)
+   Gives floating Liquid Glass rims living hue-matched light to refract.
+   ========================================================================== */
+.app-ambient {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+  opacity: 0;
+  transition: opacity 0.8s ease;
+}
+html[data-glass='on'] .app-ambient {
+  opacity: 1;
+}
+.app-ambient__orb {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(110px);
+  will-change: transform;
+  transition: background 1.2s ease;
+}
+.app-ambient__orb--a {
+  width: 44vmax;
+  height: 44vmax;
+  left: -14vmax;
+  top: -10vmax;
+  background: radial-gradient(circle, hsla(var(--hue), 72%, 62%, 0.14), transparent 68%);
+  animation: amb-a 28s ease-in-out infinite alternate;
+}
+.app-ambient__orb--b {
+  width: 40vmax;
+  height: 40vmax;
+  right: -12vmax;
+  bottom: -14vmax;
+  background: radial-gradient(circle, hsla(calc(var(--hue) + 36), 68%, 58%, 0.12), transparent 68%);
+  animation: amb-b 34s ease-in-out infinite alternate;
+}
+html[data-surface='dark'] .app-ambient__orb--a {
+  background: radial-gradient(circle, hsla(var(--hue), 78%, 54%, 0.16), transparent 68%);
+}
+html[data-surface='dark'] .app-ambient__orb--b {
+  background: radial-gradient(circle, hsla(calc(var(--hue) + 38), 72%, 52%, 0.13), transparent 68%);
+}
+@keyframes amb-a {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(7vmax, 6vmax, 0) scale(1.1); }
+}
+@keyframes amb-b {
+  from { transform: translate3d(0, 0, 0) scale(1); }
+  to { transform: translate3d(-8vmax, -5vmax, 0) scale(1.08); }
+}
+
+/* ==========================================================================
+   TRUE LIQUID GLASS PRIMITIVES (Chrome layer only — Alive & Pointer-Reactive)
+   ========================================================================== */
+.lg-pill,
+.lg-circle,
+.lg-sheet {
+  position: relative;
+  isolation: isolate;
+}
+
+html[data-glass='on'] .lg-live {
+  transition:
+    --gx 0.32s var(--spring-calm),
+    --gy 0.32s var(--spring-calm),
+    --glit 0.38s ease,
+    transform 0.45s var(--spring-elastic),
+    box-shadow 0.35s ease,
+    background-color 0.3s ease;
+}
+
+html[data-glass='on'] .lg-pill {
+  background: var(--lg-tint);
+  -webkit-backdrop-filter: blur(14px) saturate(195%);
+  backdrop-filter: url(#lg-pill) blur(2.2px) saturate(200%) brightness(1.04);
+  box-shadow:
+    inset 0 1px 0.6px var(--lg-spec-top),
+    inset 0 -1px 1.2px var(--lg-spec-bot),
+    inset 0 0 0 1px var(--lg-rim),
+    var(--lg-shadow);
+}
+html[data-glass='on'] .lg-circle {
+  background: var(--lg-tint-strong);
+  -webkit-backdrop-filter: blur(12px) saturate(195%);
+  backdrop-filter: url(#lg-circle) blur(1.4px) saturate(205%) brightness(1.05);
+  box-shadow:
+    inset 0 1.2px 0.8px var(--lg-spec-top),
+    inset 0 -1px 1.2px var(--lg-spec-bot),
+    inset 0 0 0 1px var(--lg-rim),
+    0 10px 26px -6px rgba(0, 0, 0, 0.22);
+}
+html[data-glass='on'] .lg-sheet {
+  background: var(--lg-tint);
+  -webkit-backdrop-filter: blur(18px) saturate(190%);
+  backdrop-filter: url(#lg-card) blur(3.2px) saturate(195%) brightness(1.03);
+  box-shadow:
+    inset 0 1px 0.6px var(--lg-spec-top),
+    inset 0 -1px 1.2px var(--lg-spec-bot),
+    inset 0 0 0 1px var(--lg-rim),
+    var(--lg-shadow);
+}
+
+/* Internal gliding specular sheen + cursor light pool */
+html[data-glass='on'] :is(.lg-pill, .lg-sheet, .lg-circle)::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: -1;
+  background: var(--lg-sheen);
+}
+
+html[data-glass='on'] .lg-live::before {
+  background:
+    radial-gradient(240px circle at var(--gx) var(--gy), var(--lg-spot-body), transparent 64%),
+    var(--lg-sheen);
+  opacity: calc(0.75 + var(--glit) * 0.25);
+}
+
+/* Moving 1.5px Fresnel prismatic edge catch that chases pointer around the curved glass rim */
+html[data-glass='on'] .lg-live::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 2;
+  opacity: calc(0.28 + var(--glit) * 0.72);
+  background:
+    radial-gradient(150px circle at var(--gx) var(--gy), var(--lg-spot-core), transparent 68%),
+    linear-gradient(
+      145deg,
+      rgba(255, 255, 255, 0.75) 0%,
+      transparent 35%,
+      transparent 65%,
+      hsla(var(--hue), 90%, 66%, 0.42) 100%
+    );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  transition: opacity 0.35s ease;
+}
+
+/* Active audio breathing caustic under Mini Player while playing */
+html[data-glass='on'] .mp[data-playing='true'] {
+  box-shadow:
+    inset 0 1px 0.6px var(--lg-spec-top),
+    inset 0 -1.5px 2px hsla(var(--hue), 90%, 66%, 0.26),
+    inset 0 0 0 1px var(--lg-rim),
+    var(--lg-shadow),
+    0 12px 36px -14px hsla(var(--hue), 85%, 56%, 0.24);
+}
+
+/* Glass button resting on artwork: always dark-tinted so white glyphs stay legible */
+html[data-glass='on'] .lg-circle.lg-media,
+.lg-media {
+  background: rgba(18, 18, 22, 0.34);
+  color: #fff;
+}
+html[data-glass='on'] .lg-circle.lg-media {
+  box-shadow:
+    inset 0 1.2px 0.8px rgba(255, 255, 255, 0.6),
+    inset 0 -1px 1.2px rgba(255, 255, 255, 0.16),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.34),
+    0 10px 26px -6px rgba(0, 0, 0, 0.35);
+}
+
+@supports not (backdrop-filter: url(#lg-pill)) {
+  html[data-glass='on'] .lg-pill { backdrop-filter: blur(18px) saturate(195%) brightness(1.04); }
+  html[data-glass='on'] .lg-circle { backdrop-filter: blur(14px) saturate(195%) brightness(1.04); }
+  html[data-glass='on'] .lg-sheet { backdrop-filter: blur(22px) saturate(190%) brightness(1.02); }
+}
+
+html[data-glass='off'] :is(.lg-pill, .lg-circle, .lg-sheet) {
+  background: var(--surface);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: inset 0 0 0 1px var(--line-strong), 0 8px 24px -10px rgba(0, 0, 0, 0.16);
+}
+html[data-glass='off'] .lg-live::after {
+  display: none;
+}
+html[data-glass='off'] .lg-circle.lg-media {
+  background: rgba(18, 18, 22, 0.72);
+  box-shadow: none;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  html[data-glass='on'] :is(.lg-pill, .lg-circle, .lg-sheet) {
+    background: var(--surface);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* ==========================================================================
+   RANGE SLIDER — hairline track, thumb morphs into clear glass droplet on hold
+   ========================================================================== */
+.sx-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 22px;
+  margin: 0;
+  background: transparent;
+  cursor: pointer;
+  --p: 0%;
+  --fill: var(--ink);
+}
+.sx-range:disabled { cursor: default; opacity: 0.5; }
+.sx-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 99px;
+  background: linear-gradient(to right, var(--fill) var(--p), var(--line-strong) var(--p));
+  transition: height 0.25s var(--spring-snappy);
+}
+.sx-range:hover::-webkit-slider-runnable-track,
+.sx-range:active::-webkit-slider-runnable-track { height: 6px; }
+.sx-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  border: 0;
+  border-radius: 99px;
+  background: #fff;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.3), 0 0 0 0.5px rgba(0, 0, 0, 0.1);
+  transform: scale(0);
+  transition:
+    transform 0.32s var(--spring-elastic),
+    width 0.35s var(--spring-elastic),
+    height 0.35s var(--spring-elastic),
+    background-color 0.2s ease;
+}
+.sx-range:hover::-webkit-slider-thumb,
+.sx-range:focus-visible::-webkit-slider-thumb { transform: scale(1); margin-top: -4px; }
+.sx-range:active::-webkit-slider-thumb {
+  transform: scale(1);
+  width: 34px;
+  height: 22px;
+  margin-top: -8px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.65), rgba(255, 255, 255, 0.22));
+  box-shadow:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.96),
+    inset 0 -1px 1.5px rgba(255, 255, 255, 0.35),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.8),
+    0 8px 18px rgba(0, 0, 0, 0.28);
+}
+.sx-range::-moz-range-track { height: 4px; border-radius: 99px; background: var(--line-strong); }
+.sx-range::-moz-range-progress { height: 4px; border-radius: 99px; background: var(--fill); }
+.sx-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 99px;
+  background: #fff;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.3);
+}
+
+/* ==========================================================================
+   LEGACY BRIDGE — keeps Settings & Downloads crisp until Phase 3
+   ========================================================================== */
+.surface-modal {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line-strong), 0 28px 80px -20px rgba(0, 0, 0, 0.4);
+}
+html[data-glass='on'] .surface-modal {
+  background: var(--lg-tint-strong);
+  -webkit-backdrop-filter: blur(18px) saturate(190%);
+  backdrop-filter: url(#lg-card) blur(10px) saturate(195%);
+  box-shadow:
+    inset 0 1px 0.6px var(--lg-spec-top),
+    inset 0 0 0 1px var(--lg-rim),
+    var(--lg-shadow);
+}
+.surface-card,
+.glass-setting {
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.surface-input {
+  background: var(--lg-inner-shade);
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+.chip,
+.ctl {
+  background: var(--lg-inner-shade);
+}
+.scrim {
+  background: rgba(17, 17, 19, 0.16);
+}
+html[data-surface='dark'] .scrim {
+  background: rgba(0, 0, 0, 0.48);
+}
+html[data-glass='on'] .scrim {
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.switch-track {
+  box-shadow: inset 0 0 0 1px var(--line-strong);
+}
+
+/* ---------- Focus & motion preferences ---------- */
+:is(button, a, select, input, [role='switch'], [role='tab']):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .fade-in,
+  .animate-pulse,
+  .eq i,
+  .sonic-logo--playing .sonic-logo__core,
+  .app-ambient__orb {
+    animation: none !important;
+  }
+  * {
+    scroll-behavior: auto !important;
+  }
+}

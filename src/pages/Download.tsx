@@ -1,395 +1,353 @@
-// YouTube Search + Batch Download Page
-import { useState } from 'react'
-import { Search, Download, Loader2, CheckCircle2, XCircle, Music2, Trash2, ExternalLink } from 'lucide-react'
-import { 
-  convertYouTubeToMP3, 
-  downloadMP3,
-  type ConversionStatus 
-} from '../services/youtubeMp3'
+// Official YouTube Music Full-Track Search + Local Audio Files (Offline MP3/FLAC)
+import { useRef, useState } from 'react'
+import { FolderOpen, KeyRound, Loader2, Music2, Search, Trash2, Tv, X } from 'lucide-react'
+import { getYouTubeApiKey, searchYouTubeCatalog } from '../services/youtubeEngine'
+import { usePlayer } from '../audio/PlayerContext'
+import { useLens } from '../hooks/useLens'
+import TrackRow from '../components/TrackRow'
+import { YouTubeConverter } from '../components/YouTubeConverter'
+import type { Track } from '../types'
 
-interface YouTubeVideo {
-  id: string
-  title: string
-  thumbnail: string
-  duration: string
-  channelTitle: string
-  url: string
+type Mode = 'youtube' | 'local'
+
+const QUICK_SEARCHES = [
+  'Creep Radiohead',
+  'The Weeknd Blinding Lights',
+  'NIKI Lowkey',
+  'Daft Punk Instant Crush',
+  'Billie Eilish Birds of a Feather',
+  'Tulus Hati-Hati di Jalan',
+]
+
+function parseLocalFilename(fileName: string): { title: string; artist: string } {
+  const clean = fileName.replace(/\.[^/.]+$/, '').trim()
+  const parts = clean.split(/\s+-\s+/)
+  if (parts.length >= 2) {
+    return { artist: parts[0].trim(), title: parts.slice(1).join(' - ').trim() }
+  }
+  return { title: clean || 'Local Track', artist: 'Local File' }
 }
 
-interface DownloadTask {
-  video: YouTubeVideo
-  status: ConversionStatus
+function readAudioDuration(url: string): Promise<number> {
+  return new Promise(resolve => {
+    const a = new Audio()
+    a.preload = 'metadata'
+    a.onloadedmetadata = () => resolve(isFinite(a.duration) ? Math.round(a.duration) : 0)
+    a.onerror = () => resolve(0)
+    a.src = url
+  })
 }
 
-export default function DownloadPage() {
+export default function DownloadPage({ onOpenSettings }: { onOpenSettings: () => void }) {
+  const player = usePlayer()
+  const [mode, setMode] = useState<Mode>('youtube')
+  const seg = useLens(mode)
+
+  // YouTube Music official search state
   const [query, setQuery] = useState('')
-  const [searchResults, setSearchResults] = useState<YouTubeVideo[]>([])
+  const [activeQuery, setActiveQuery] = useState('')
+  const [results, setResults] = useState<Track[]>([])
   const [searching, setSearching] = useState(false)
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
-  const [downloadQueue, setDownloadQueue] = useState<DownloadTask[]>([])
   const [error, setError] = useState('')
 
-  const API_KEY = import.meta.env.VITE_RAPIDAPI_KEY || ''
-  const YT_DOWNLOAD_HOST = 'youtube-info-download-api.p.rapidapi.com'
-  const YT_SEARCH_HOST = 'youtube-search-and-download.p.rapidapi.com'
+  // Local audio files state
+  const [localTracks, setLocalTracks] = useState<Track[]>([])
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
-  // Search YouTube via RapidAPI (different endpoint for search)
-  const handleSearch = async () => {
-    if (!query.trim()) return
-    if (!API_KEY) {
-      setError('Missing VITE_RAPIDAPI_KEY - daftar di rapidapi.com')
-      return
-    }
+  const hasKey = Boolean(getYouTubeApiKey()) || player.hasYouTubeKey
 
+  const runSearch = async (raw: string) => {
+    const q = raw.trim()
+    if (!q) return
+    setQuery(q)
+    setActiveQuery(q)
     setSearching(true)
     setError('')
-    setSearchResults([])
 
     try {
-      // Use youtube-search-and-download API for search
-      const res = await fetch(
-        `https://${YT_SEARCH_HOST}/search?query=${encodeURIComponent(query)}&type=video`,
-        {
-          headers: {
-            'x-rapidapi-key': API_KEY,
-            'x-rapidapi-host': YT_SEARCH_HOST,
-          },
-        }
-      )
-
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status} - check API key atau subscribe ke youtube-search-and-download`)
-      }
-
-      const data = await res.json()
-      console.log('[YouTube Search] Raw response:', data)
-      
-      // Parse response
-      const items = data.contents || data.items || data.results || []
-      
-      const videos: YouTubeVideo[] = items.slice(0, 20).map((item: any) => {
-        const video = item.video || item
-        const videoId = video.videoId || video.id
-        return {
-          id: videoId,
-          title: video.title?.text || video.title || 'Unknown',
-          thumbnail: video.thumbnails?.[0]?.url || video.thumbnail || '',
-          duration: video.lengthText || video.duration || '',
-          channelTitle: video.author?.title || video.channelTitle || video.author || '',
-          url: `https://youtube.com/watch?v=${videoId}`,
-        }
-      }).filter((v: YouTubeVideo) => v.id && v.title !== 'Unknown')
-
-      console.log('[YouTube Search] Parsed videos:', videos.length)
-      
-      if (videos.length === 0) {
-        setError('No results - coba query lebih spesifik')
-      }
-      
-      setSearchResults(videos)
+      const list = await searchYouTubeCatalog(q)
+      setResults(list)
+      if (list.length === 0) setError(`No embeddable YouTube music results found for “${q}”.`)
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : 'Search failed'
-      console.error('[YouTube Search] Error:', errMsg)
-      setError(errMsg)
+      if (err instanceof Error && err.message === 'NO_API_KEY') {
+        setError('Add your free YouTube Data API v3 key in Settings to search all official YouTube tracks.')
+      } else {
+        setError(err instanceof Error ? err.message : 'YouTube search failed')
+      }
+      setResults([])
     } finally {
       setSearching(false)
     }
   }
 
-  // Toggle selection
-  const toggleSelect = (id: string) => {
-    const newSet = new Set(selectedIds)
-    if (newSet.has(id)) {
-      newSet.delete(id)
-    } else {
-      newSet.add(id)
-    }
-    setSelectedIds(newSet)
+  const handleLocalFiles = async (files: FileList | null) => {
+    if (!files?.length) return
+    const audioFiles = Array.from(files).filter(
+      f => f.type.startsWith('audio/') || /\.(mp3|flac|m4a|wav|ogg|aac|opus)$/i.test(f.name),
+    )
+    if (!audioFiles.length) return
+
+    const created = await Promise.all(
+      audioFiles.map(async (file, idx) => {
+        const objectUrl = URL.createObjectURL(file)
+        const duration = await readAudioDuration(objectUrl)
+        const { title, artist } = parseLocalFilename(file.name)
+        const hue = Math.abs((file.name.charCodeAt(0) * 37 + idx * 53) % 360)
+        return {
+          id: `local-${file.name}-${file.size}-${file.lastModified}`,
+          title,
+          artist,
+          duration,
+          hue,
+          version: 'original' as const,
+          src: objectUrl,
+          isFullStream: true,
+        } satisfies Track
+      }),
+    )
+
+    setLocalTracks(prev => {
+      const existing = new Set(prev.map(t => t.id))
+      return [...created.filter(t => !existing.has(t.id)), ...prev]
+    })
   }
 
-  // Select all
-  const selectAll = () => {
-    setSelectedIds(new Set(searchResults.map(v => v.id)))
-  }
-
-  // Clear selection
-  const clearSelection = () => {
-    setSelectedIds(new Set())
-  }
-
-  // Start batch download
-  const startBatchDownload = async () => {
-    const selected = searchResults.filter(v => selectedIds.has(v.id))
-    if (selected.length === 0) return
-
-    // Initialize queue
-    const tasks: DownloadTask[] = selected.map(video => ({
-      video,
-      status: { status: 'idle', progress: 0 },
-    }))
-    setDownloadQueue(tasks)
-
-    // Process sequentially (avoid rate limit)
-    for (let i = 0; i < tasks.length; i++) {
-      const task = tasks[i]
-      
-      // Update status callback
-      const onProgress = (status: ConversionStatus) => {
-        setDownloadQueue(prev => 
-          prev.map((t, idx) => idx === i ? { ...t, status } : t)
-        )
-      }
-
-      // Convert
-      const mp3Url = await convertYouTubeToMP3(task.video.url, onProgress)
-
-      if (mp3Url && task.status.title) {
-        // Auto download
-        try {
-          await downloadMP3(mp3Url, task.status.title)
-          onProgress({ status: 'ready', progress: 100, mp3Url, title: task.status.title })
-        } catch (err) {
-          onProgress({ status: 'error', progress: 0, error: 'Download failed' })
-        }
-      }
-
-      // Small delay between conversions
-      if (i < tasks.length - 1) {
-        await new Promise(resolve => setTimeout(resolve, 2000))
-      }
-    }
-  }
-
-  // Remove from queue
-  const removeFromQueue = (index: number) => {
-    setDownloadQueue(prev => prev.filter((_, i) => i !== index))
+  const clearLocal = () => {
+    localTracks.forEach(t => {
+      if (t.src.startsWith('blob:')) URL.revokeObjectURL(t.src)
+    })
+    setLocalTracks([])
   }
 
   return (
-    <div className="space-y-6 pb-32">
-      <div>
-        <h1 className="text-3xl font-bold tracking-tight">Music Downloader</h1>
-        <p className="text-white/60 mt-1">Search YouTube → Convert MP3 → Download</p>
-      </div>
+    <div className="home-head">
+      <div className="page-kicker mono">Full-Length Playback · Official Sources</div>
+      <h1 className="page-title">
+        YouTube <span className="serif">&amp; Local.</span>
+      </h1>
 
-      {/* Search Bar */}
-      <div className="flex gap-2">
-        <div className="flex-1 relative">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-5 h-5 text-white/40" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
-            placeholder="Search lagu di YouTube (e.g., Creep Radiohead original)"
-            className="w-full pl-10 pr-4 py-3 bg-white/5 border border-white/10 rounded-xl focus:outline-none focus:border-white/30 transition-colors"
-            disabled={searching}
-          />
-        </div>
-        <button
-          onClick={handleSearch}
-          disabled={searching || !query.trim()}
-          className="px-6 py-3 bg-gradient-to-r from-purple-500 to-pink-500 rounded-xl font-medium disabled:opacity-50 disabled:cursor-not-allowed hover:shadow-lg hover:shadow-purple-500/30 transition-all flex items-center gap-2"
-        >
-          {searching ? (
-            <>
-              <Loader2 className="w-4 h-4 animate-spin" />
-              Searching...
-            </>
-          ) : (
-            <>
-              <Search className="w-4 h-4" />
-              Search
-            </>
+      <div className="seg-row">
+        <div ref={seg.ref} className="seg lg-pill lg-live" role="tablist" aria-label="Full music source">
+          {seg.style && (
+            <span
+              className="nav-lens"
+              data-moving={seg.moving || undefined}
+              style={seg.style}
+              aria-hidden="true"
+            />
           )}
-        </button>
+          <button
+            type="button"
+            role="tab"
+            className="seg__btn"
+            aria-selected={mode === 'youtube'}
+            data-current={mode === 'youtube'}
+            onClick={() => setMode('youtube')}
+          >
+            YouTube Music
+          </button>
+          <button
+            type="button"
+            role="tab"
+            className="seg__btn"
+            aria-selected={mode === 'local'}
+            data-current={mode === 'local'}
+            onClick={() => setMode('local')}
+          >
+            Local Audio · {localTracks.length}
+          </button>
+        </div>
+
+        {mode === 'youtube' && !hasKey && (
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="btn-glass lg-pill lg-live"
+            style={{ height: 40, padding: '0 16px', fontSize: '0.8rem' }}
+          >
+            <KeyRound size={14} /> Add YouTube API Key
+          </button>
+        )}
       </div>
 
-      {error && (
-        <div className="p-4 bg-red-500/10 border border-red-500/20 rounded-xl text-red-400">
-          {error}
-        </div>
-      )}
-
-      {/* Search Results */}
-      {searchResults.length > 0 && (
-        <div className="space-y-4">
-          <div className="flex items-center justify-between">
-            <p className="text-sm text-white/60">
-              {searchResults.length} results · {selectedIds.size} selected
-            </p>
-            <div className="flex gap-2">
-              <button
-                onClick={selectAll}
-                className="text-xs px-3 py-1.5 bg-white/5 hover:bg-white/10 rounded-lg transition-colors"
-              >
-                Select All
-              </button>
-              <button
-                onClick={clearSelection}
-                className="text-xs px-3 py-1.5 bg-white/5 hover:bg-white/10 rounded-lg transition-colors"
-              >
-                Clear
-              </button>
-              <button
-                onClick={startBatchDownload}
-                disabled={selectedIds.size === 0}
-                className="text-xs px-4 py-1.5 bg-green-500/20 hover:bg-green-500/30 disabled:opacity-30 disabled:cursor-not-allowed rounded-lg transition-colors flex items-center gap-1.5"
-              >
-                <Download className="w-3.5 h-3.5" />
-                Download Selected ({selectedIds.size})
-              </button>
-            </div>
-          </div>
-
-          <div className="grid gap-3">
-            {searchResults.map((video) => (
-              <div
-                key={video.id}
-                className={`flex items-center gap-3 p-3 rounded-xl border cursor-pointer transition-all ${
-                  selectedIds.has(video.id)
-                    ? 'bg-purple-500/10 border-purple-500/30'
-                    : 'bg-white/5 border-white/10 hover:bg-white/10'
-                }`}
-              >
-                <div 
-                  className="relative group"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    toggleSelect(video.id)
+      {mode === 'youtube' ? (
+        <>
+          <form
+            className="dl-search"
+            style={{ marginTop: 0 }}
+            onSubmit={e => {
+              e.preventDefault()
+              runSearch(query)
+            }}
+          >
+            <label className="search-bar-lg lg-pill lg-live" style={{ marginTop: 0, flex: 1 }}>
+              <Search size={18} aria-hidden="true" />
+              <input
+                type="text"
+                value={query}
+                onChange={e => setQuery(e.target.value)}
+                placeholder="Search any official song on YouTube (e.g. Creep Radiohead)…"
+                aria-label="Search YouTube Music"
+                disabled={searching}
+              />
+              {query && !searching && (
+                <button
+                  type="button"
+                  className="search-bar-lg__clear"
+                  onClick={() => {
+                    setQuery('')
+                    setActiveQuery('')
+                    setResults([])
+                    setError('')
                   }}
+                  aria-label="Clear search"
                 >
-                  {video.thumbnail ? (
-                    <img
-                      src={video.thumbnail}
-                      alt={video.title}
-                      className="w-24 h-16 rounded-lg object-cover"
-                    />
-                  ) : (
-                    <div className="w-24 h-16 rounded-lg bg-white/5 flex items-center justify-center">
-                      <Music2 className="w-6 h-6 text-white/20" />
-                    </div>
-                  )}
-                  {selectedIds.has(video.id) && (
-                    <div className="absolute inset-0 bg-purple-500/20 rounded-lg flex items-center justify-center">
-                      <CheckCircle2 className="w-6 h-6 text-purple-400" />
-                    </div>
-                  )}
-                </div>
+                  <X size={15} />
+                </button>
+              )}
+            </label>
 
-                <div 
-                  className="flex-1 min-w-0"
-                  onClick={() => toggleSelect(video.id)}
-                >
-                  <p className="font-medium truncate">{video.title}</p>
-                  <p className="text-sm text-white/50 truncate">{video.channelTitle}</p>
-                </div>
+            <button
+              type="submit"
+              disabled={searching || !query.trim()}
+              className="btn-solid"
+              style={{ height: 54, padding: '0 24px', opacity: searching || !query.trim() ? 0.45 : 1 }}
+            >
+              {searching ? (
+                <>
+                  <Loader2 size={16} className="animate-spin" /> Searching…
+                </>
+              ) : (
+                'Search'
+              )}
+            </button>
+          </form>
 
-                <div className="flex items-center gap-2">
-                  {video.duration && (
-                    <div className="text-xs text-white/40 px-2 py-1 bg-black/20 rounded">
-                      {video.duration}
-                    </div>
-                  )}
-                  <a
-                    href={video.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={(e) => e.stopPropagation()}
-                    className="p-2 hover:bg-white/10 rounded-lg transition-colors"
-                    title="Preview di YouTube"
-                  >
-                    <ExternalLink className="w-4 h-4 text-white/60" />
-                  </a>
-                </div>
-              </div>
+          {/* Quick official search chips */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 14 }}>
+            {QUICK_SEARCHES.map(term => (
+              <button
+                key={term}
+                type="button"
+                className="btn-glass lg-pill lg-live"
+                style={{ height: 34, padding: '0 14px', fontSize: '0.76rem' }}
+                onClick={() => runSearch(term)}
+              >
+                {term}
+              </button>
             ))}
           </div>
-        </div>
-      )}
 
-      {/* Download Queue */}
-      {downloadQueue.length > 0 && (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold">Download Queue</h2>
-            <button
-              onClick={() => setDownloadQueue([])}
-              className="text-xs text-white/40 hover:text-white/60"
-            >
-              Clear All
+          {error && (
+            <div className="yt-card__alert" role="alert" style={{ marginTop: 18, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+              <span>{error}</span>
+              {!hasKey && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="btn-solid"
+                  style={{ height: 34, padding: '0 14px', fontSize: '0.76rem' }}
+                >
+                  Open Settings
+                </button>
+              )}
+            </div>
+          )}
+
+          {searching && (
+            <div className="index" style={{ marginTop: 28 }}>
+              {Array.from({ length: 5 }, (_, i) => (
+                <div key={i} className="skel" style={{ height: 54, margin: '10px 0', borderRadius: 12 }} />
+              ))}
+            </div>
+          )}
+
+          {!searching && results.length > 0 && (
+            <section className="sec" style={{ marginTop: 32 }}>
+              <div className="sec-head">
+                <h2>YouTube results for “{activeQuery}”</h2>
+                <span className="mono">{String(results.length).padStart(2, '0')} full tracks</span>
+              </div>
+              <div className="index">
+                {results.map((t, i) => (
+                  <TrackRow key={t.id} t={t} list={results} n={i + 1} radioOnPlay />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {!searching && results.length === 0 && !error && (
+            <div className="empty-block" style={{ marginTop: 28 }}>
+              <Tv size={26} style={{ color: 'var(--ink-3)' }} />
+              <h3>Stream official full-length tracks</h3>
+              <p>
+                {hasKey
+                  ? 'Search any artist or song above — Sonic streams the official YouTube track in full and lets you like or save it to playlists.'
+                  : 'Add a free YouTube Data API v3 key in Settings to unlock full search across YouTube, or paste any YouTube URL below right now without an API key.'}
+              </p>
+            </div>
+          )}
+
+          <section className="sec">
+            <div className="sec-head">
+              <h2>Direct YouTube link</h2>
+              <span className="mono">Works with zero API key</span>
+            </div>
+            <YouTubeConverter />
+          </section>
+        </>
+      ) : (
+        <section style={{ marginTop: 8 }}>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="audio/*,.mp3,.flac,.m4a,.wav,.ogg"
+            multiple
+            style={{ display: 'none' }}
+            onChange={e => handleLocalFiles(e.target.files)}
+          />
+
+          <div
+            className="empty-block"
+            style={{ marginTop: 0, cursor: 'pointer' }}
+            onClick={() => fileInputRef.current?.click()}
+            onDragOver={e => e.preventDefault()}
+            onDrop={e => {
+              e.preventDefault()
+              handleLocalFiles(e.dataTransfer.files)
+            }}
+          >
+            <FolderOpen size={28} style={{ color: 'var(--accent)' }} />
+            <h3>Drop MP3, FLAC, or M4A files here</h3>
+            <p>Play your own offline music library in full quality directly inside Sonic — nothing is uploaded anywhere.</p>
+            <button type="button" className="btn-solid" style={{ marginTop: 8 }}>
+              Choose audio files
             </button>
           </div>
 
-          {downloadQueue.map((task, idx) => (
-            <div
-              key={idx}
-              className="flex items-center gap-3 p-3 bg-black/20 rounded-xl border border-white/10"
-            >
-              <img
-                src={task.video.thumbnail}
-                alt={task.video.title}
-                className="w-16 h-12 rounded object-cover"
-              />
-
-              <div className="flex-1 min-w-0">
-                <p className="text-sm font-medium truncate">{task.video.title}</p>
-                
-                {task.status.status === 'converting' && (
-                  <div className="mt-1">
-                    <div className="flex items-center justify-between text-xs mb-1">
-                      <span className="text-white/60">Converting...</span>
-                      <span className="font-medium">{task.status.progress}%</span>
-                    </div>
-                    <div className="h-1 bg-white/10 rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-gradient-to-r from-purple-500 to-pink-500 transition-all"
-                        style={{ width: `${task.status.progress}%` }}
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {task.status.status === 'ready' && (
-                  <div className="flex items-center gap-1.5 mt-1">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-green-400" />
-                    <span className="text-xs text-green-400">Downloaded</span>
-                  </div>
-                )}
-
-                {task.status.status === 'error' && (
-                  <div className="flex items-center gap-1.5 mt-1">
-                    <XCircle className="w-3.5 h-3.5 text-red-400" />
-                    <span className="text-xs text-red-400">{task.status.error}</span>
-                  </div>
-                )}
+          {localTracks.length > 0 && (
+            <div className="sec">
+              <div className="sec-head">
+                <h2>Loaded local files</h2>
+                <button type="button" className="dl-text-btn" onClick={clearLocal}>
+                  <Trash2 size={13} style={{ display: 'inline', marginRight: 4 }} /> Clear all
+                </button>
               </div>
-
-              <button
-                onClick={() => removeFromQueue(idx)}
-                className="p-1.5 hover:bg-white/10 rounded transition-colors"
-              >
-                <Trash2 className="w-4 h-4 text-white/40" />
-              </button>
+              <div className="index">
+                {localTracks.map((t, i) => (
+                  <TrackRow key={t.id} t={t} list={localTracks} n={i + 1} />
+                ))}
+              </div>
             </div>
-          ))}
-        </div>
-      )}
+          )}
 
-      {/* Info */}
-      <div className="p-4 bg-gradient-to-br from-purple-500/10 to-pink-500/10 rounded-xl border border-white/10">
-        <p className="text-sm text-white/80 mb-2">
-          💡 <strong>Tips:</strong> Makin spesifik query (contoh: "Creep Radiohead original official"), makin akurat hasil. Conversions diproses sequential untuk avoid rate limit.
-        </p>
-        <p className="text-xs text-white/50 mb-2">
-          ⚠️ Personal use only. Free tier: 125 conversions/day.
-        </p>
-        <p className="text-xs text-white/40">
-          📦 <strong>Setup:</strong> Subscribe 2 API gratis di RapidAPI: <br/>
-          1. <a href="https://rapidapi.com/h0p3rwe/api/youtube-search-and-download" target="_blank" rel="noopener" className="underline hover:text-white/60">youtube-search-and-download</a> (untuk search)<br/>
-          2. <a href="https://rapidapi.com/valsuttlej53/api/youtube-info-download-api" target="_blank" rel="noopener" className="underline hover:text-white/60">youtube-info-download-api</a> (untuk convert MP3)
-        </p>
-      </div>
+          {localTracks.length === 0 && (
+            <div style={{ marginTop: 14, display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.78rem', color: 'var(--ink-3)' }} className="mono">
+              <Music2 size={14} /> Tip: Name files “Artist - Title.mp3” for automatic metadata splitting.
+            </div>
+          )}
+        </section>
+      )}
     </div>
   )
 }

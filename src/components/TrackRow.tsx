@@ -1,28 +1,116 @@
-import { Pause, Play } from 'lucide-react'
+import { useState } from 'react'
+import { Heart, ListPlus, Pause, Play, Radio, Trash2 } from 'lucide-react'
 import type { Track } from '../types'
 import { usePlayer } from '../audio/PlayerContext'
-import { coverArt, fmt, grad } from '../lib'
+import { useLibrary } from '../state/LibraryContext'
+import { artOf, coverArt, fmt, grad } from '../lib'
+import { Eq } from './PlayerBar'
+import { PlaylistPickerModal } from './PlaylistPickerModal'
 
 export function Cover({ hue, title, className = '', artwork }: { hue: number; title?: string; className?: string; artwork?: string }) {
-  return artwork 
-    ? <img src={artwork} alt="" aria-hidden draggable={false} className={`shrink-0 select-none rounded-lg object-cover shadow-lg ${className}`} />
-    : <img src={coverArt(hue, title)} alt="" aria-hidden draggable={false} className={`shrink-0 select-none rounded-lg object-cover shadow-lg ${className}`} style={{ background: grad(hue) }} />
+  return artwork
+    ? <img src={artwork} alt="" aria-hidden draggable={false} className={`shrink-0 select-none rounded-lg object-cover ${className}`} />
+    : <img src={coverArt(hue, title)} alt="" aria-hidden draggable={false} className={`shrink-0 select-none rounded-lg object-cover ${className}`} style={{ background: grad(hue) }} />
 }
 
-export default function TrackRow({ t, list, n }: { t: Track; list: Track[]; n: number }) {
-  const p = usePlayer(); const active = p.track?.id === t.id
+interface TrackRowProps {
+  t: Track
+  list: Track[]
+  n: number
+  onRemove?: () => void
+  /** When true (Search / YouTube results), clicking a song starts a YouTube Music Smart Radio instead of queueing search duplicates. */
+  radioOnPlay?: boolean
+}
+
+/** One row of the album-liner-note style track index with quick Radio, Like and Playlist actions. */
+export default function TrackRow({ t, list, n, onRemove, radioOnPlay = false }: TrackRowProps) {
+  const p = usePlayer()
+  const lib = useLibrary()
+  const [picking, setPicking] = useState(false)
+
+  const active = p.track?.id === t.id
+  const playing = active && p.playing
+  const liked = lib.isLiked(t.id)
+
+  const handlePlay = () => {
+    if (active) {
+      p.toggle()
+    } else if (radioOnPlay) {
+      p.startRadio(t)
+    } else {
+      p.play(t, list)
+    }
+  }
+
   return (
-    <button onClick={() => (active ? p.toggle() : p.play(t, list))}
-      className={`group flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition hover:bg-white/[.07] ${active ? 'bg-white/[.1]' : ''}`}>
-      <span className="w-5 text-center text-sm text-white/40 group-hover:hidden">{n}</span>
-      <span className="hidden w-5 group-hover:block">{active && p.playing ? <Pause size={16} /> : <Play size={16} />}</span>
-      <Cover hue={t.hue} title={t.title} artwork={t.artwork} className="h-11 w-11" />
-      <div className="min-w-0 flex-1">
-        <p className={`truncate text-sm font-medium ${active ? 'text-volt' : ''}`}>{t.title}</p>
-        <p className="truncate text-xs text-white/50">{t.artist}</p>
+    <>
+      <div className="tr-wrap">
+        <button
+          type="button"
+          onClick={handlePlay}
+          className="tr"
+          data-active={active}
+          aria-label={`${playing ? 'Pause' : 'Play'} ${t.title} by ${t.artist}`}
+        >
+          <span className="tr__n mono">
+            {playing ? <Eq /> : <span className="tr__n-num">{String(n).padStart(2, '0')}</span>}
+            <span className="tr__n-icon">
+              {playing ? <Pause size={15} fill="currentColor" /> : <Play size={15} fill="currentColor" />}
+            </span>
+          </span>
+          <span className="tr__art">
+            <img src={artOf(t)} alt="" draggable={false} loading="lazy" />
+          </span>
+          <span className="tr__meta">
+            <span className="tr__title" style={{ display: 'block' }}>{t.title}</span>
+            <span className="tr__artist" style={{ display: 'block' }}>{t.artist}</span>
+          </span>
+          <span className="tr__tag mono">{t.version !== 'original' ? t.version : ''}</span>
+          <span className="tr__dur mono">{t.duration > 0 ? fmt(t.duration) : t.youtubeId ? 'FULL' : '—'}</span>
+        </button>
+
+        <div className="tr-actions">
+          <button
+            type="button"
+            className="tr-act"
+            aria-label={`Start radio from ${t.title}`}
+            title="Start Radio mix"
+            onClick={() => p.startRadio(t)}
+          >
+            <Radio size={14} />
+          </button>
+          <button
+            type="button"
+            className="tr-act"
+            data-liked={liked}
+            aria-label={liked ? `Remove ${t.title} from Liked` : `Like ${t.title}`}
+            aria-pressed={liked}
+            onClick={() => lib.toggleLike(t)}
+          >
+            <Heart size={15} fill={liked ? 'currentColor' : 'none'} />
+          </button>
+          <button
+            type="button"
+            className="tr-act"
+            aria-label={`Add ${t.title} to playlist`}
+            onClick={() => setPicking(true)}
+          >
+            <ListPlus size={15} />
+          </button>
+          {onRemove && (
+            <button
+              type="button"
+              className="tr-act"
+              aria-label={`Remove ${t.title} from playlist`}
+              onClick={onRemove}
+            >
+              <Trash2 size={14} />
+            </button>
+          )}
+        </div>
       </div>
-      {t.version !== 'original' && <span className="rounded-full border border-accent/50 bg-accent/10 px-2 py-0.5 text-[10px] uppercase tracking-wide text-accent">{t.version}</span>}
-      <span className="w-10 text-right text-xs tabular-nums text-white/50">{fmt(t.duration)}</span>
-    </button>
+
+      {picking && <PlaylistPickerModal track={t} onClose={() => setPicking(false)} />}
+    </>
   )
 }

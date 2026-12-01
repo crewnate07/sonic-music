@@ -1,0 +1,288 @@
+import type { Track } from '../types'
+
+const YT_KEY_STORAGE = 'sonic:yt-api-key'
+const YT_CACHE_STORAGE = 'sonic:yt-match-cache:v1'
+const YT_MODE_STORAGE = 'sonic:playback-mode'
+
+export type PlaybackMode = 'auto' | 'preview'
+
+export interface YTPlayerInstance {
+  loadVideoById(videoId: string): void
+  cueVideoById(videoId: string): void
+  playVideo(): void
+  pauseVideo(): void
+  stopVideo(): void
+  seekTo(seconds: number, allowSeekAhead: boolean): void
+  setVolume(volume: number): void
+  mute(): void
+  unMute(): void
+  getCurrentTime(): number
+  getDuration(): number
+  getPlayerState(): number
+  destroy(): void
+}
+
+declare global {
+  interface Window {
+    YT?: {
+      Player: new (
+        el: HTMLElement | string,
+        opts: {
+          height?: string | number
+          width?: string | number
+          videoId?: string
+          playerVars?: Record<string, string | number>
+          events?: {
+            onReady?: (e: { target: YTPlayerInstance }) => void
+            onStateChange?: (e: { data: number; target: YTPlayerInstance }) => void
+            onError?: (e: { data: number; target: YTPlayerInstance }) => void
+          }
+        },
+      ) => YTPlayerInstance
+      PlayerState: {
+        UNSTARTED: -1
+        ENDED: 0
+        PLAYING: 1
+        PAUSED: 2
+        BUFFERING: 3
+        CUED: 5
+      }
+    }
+    onYouTubeIframeAPIReady?: () => void
+  }
+}
+
+export function getYouTubeApiKey(): string {
+  try {
+    const saved = localStorage.getItem(YT_KEY_STORAGE)?.trim()
+    if (saved) return saved
+  } catch {
+    /* ignore */
+  }
+  return (import.meta.env.VITE_YOUTUBE_API_KEY || '').trim()
+}
+
+export function saveYouTubeApiKey(key: string) {
+  try {
+    const clean = key.trim()
+    if (clean) localStorage.setItem(YT_KEY_STORAGE, clean)
+    else localStorage.removeItem(YT_KEY_STORAGE)
+  } catch {
+    /* ignore */
+  }
+}
+
+export function getPlaybackMode(): PlaybackMode {
+  try {
+    return localStorage.getItem(YT_MODE_STORAGE) === 'preview' ? 'preview' : 'auto'
+  } catch {
+    return 'auto'
+  }
+}
+
+export function savePlaybackMode(mode: PlaybackMode) {
+  try {
+    localStorage.setItem(YT_MODE_STORAGE, mode)
+  } catch {
+    /* ignore */
+  }
+}
+
+type MatchCache = Record<string, string[]>
+
+function readCache(): MatchCache {
+  try {
+    const raw = localStorage.getItem(YT_CACHE_STORAGE)
+    return raw ? (JSON.parse(raw) as MatchCache) : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeCache(cache: MatchCache) {
+  try {
+    const entries = Object.entries(cache)
+    // Keep cache bounded to 400 recent matched tracks
+    const trimmed = entries.length > 400 ? Object.fromEntries(entries.slice(-400)) : cache
+    localStorage.setItem(YT_CACHE_STORAGE, JSON.stringify(trimmed))
+  } catch {
+    /* ignore */
+  }
+}
+
+export function getMatchCacheCount(): number {
+  return Object.keys(readCache()).length
+}
+
+export function clearMatchCache() {
+  try {
+    localStorage.removeItem(YT_CACHE_STORAGE)
+  } catch {
+    /* ignore */
+  }
+}
+
+/**
+ * Resolves a Sonic Track into up to 3 embeddable official YouTube audio/music video IDs
+ * using the official YouTube Data API v3, cached permanently in localStorage so repeated
+ * plays consume zero API quota.
+ */
+export async function resolveYouTubeIds(track: Track, signal?: AbortSignal): Promise<string[]> {
+  if (track.youtubeId) return [track.youtubeId]
+
+  const cacheKey = `${track.id}`
+  const cache = readCache()
+  if (cache[cacheKey]?.length) return cache[cacheKey]
+
+  const apiKey = getYouTubeApiKey()
+  if (!apiKey) return []
+
+  const q = `${track.artist} ${track.title} official audio`
+  const url = new URL('https://www.googleapis.com/youtube/v3/search')
+  url.searchParams.set('part', 'snippet')
+  url.searchParams.set('type', 'video')
+  url.searchParams.set('videoEmbeddable', 'true')
+  url.searchParams.set('videoCategoryId', '10') // Music category
+  url.searchParams.set('maxResults', '4')
+  url.searchParams.set('q', q)
+  url.searchParams.set('key', apiKey)
+
+  const res = await fetch(url.toString(), { signal })
+  if (!res.ok) {
+    throw new Error(`YouTube API HTTP ${res.status}`)
+  }
+
+  const data = (await res.json()) as {
+    items?: Array<{ id?: { videoId?: string } }>
+  }
+
+  const ids = (data.items ?? [])
+    .map(item => item.id?.videoId)
+    .filter((id): id is string => Boolean(id))
+
+  if (ids.length > 0) {
+    cache[cacheKey] = ids
+    writeCache(cache)
+  }
+  return ids
+}
+
+const decodeHtml = (s: string) =>
+  s
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+
+const hashHue = (str: string): number => {
+  let h = 0
+  for (let i = 0; i < str.length; i++) h = str.charCodeAt(i) + ((h << 5) - h)
+  return Math.abs(h) % 360
+}
+
+const searchCache = new Map<string, Track[]>()
+
+/**
+ * Searches official YouTube Music catalog via YouTube Data API v3 (embeddable music videos).
+ * Results carry `youtubeId` so clicking any track streams the FULL original song via Official IFrame Player.
+ */
+export async function searchYouTubeCatalog(query: string, signal?: AbortSignal): Promise<Track[]> {
+  const clean = query.trim()
+  if (!clean) return []
+
+  const key = clean.toLowerCase()
+  const hit = searchCache.get(key)
+  if (hit) return hit
+
+  const apiKey = getYouTubeApiKey()
+  if (!apiKey) {
+    throw new Error('NO_API_KEY')
+  }
+
+  const url = new URL('https://www.googleapis.com/youtube/v3/search')
+  url.searchParams.set('part', 'snippet')
+  url.searchParams.set('type', 'video')
+  url.searchParams.set('videoEmbeddable', 'true')
+  url.searchParams.set('videoCategoryId', '10')
+  url.searchParams.set('maxResults', '16')
+  url.searchParams.set('q', clean)
+  url.searchParams.set('key', apiKey)
+
+  const res = await fetch(url.toString(), { signal })
+  if (!res.ok) {
+    throw new Error(`YouTube API HTTP ${res.status}`)
+  }
+
+  const data = (await res.json()) as {
+    items?: Array<{
+      id?: { videoId?: string }
+      snippet?: {
+        title?: string
+        channelTitle?: string
+        thumbnails?: {
+          high?: { url?: string }
+          medium?: { url?: string }
+        }
+      }
+    }>
+  }
+
+  const tracks: Track[] = (data.items ?? [])
+    .filter(it => it.id?.videoId && it.snippet?.title)
+    .map(it => {
+      const id = it.id!.videoId!
+      const title = decodeHtml(it.snippet!.title!)
+      const rawChannel = decodeHtml(it.snippet!.channelTitle || 'YouTube Music')
+      const artist = rawChannel.replace(/\s*-\s*Topic$/i, '')
+      const artwork =
+        it.snippet?.thumbnails?.high?.url ||
+        it.snippet?.thumbnails?.medium?.url ||
+        `https://i.ytimg.com/vi/${id}/hqdefault.jpg`
+      return {
+        id: `yt-${id}`,
+        title,
+        artist,
+        duration: 0,
+        hue: hashHue(`${id}${artist}`),
+        version: 'original',
+        src: '',
+        youtubeId: id,
+        artwork,
+      }
+    })
+
+  searchCache.set(key, tracks)
+  return tracks
+}
+
+let apiPromise: Promise<NonNullable<Window['YT']>> | null = null
+
+/** Lazily loads Google's official YouTube IFrame Player API script once. */
+export function loadYouTubeIframeAPI(): Promise<NonNullable<Window['YT']>> {
+  if (window.YT?.Player) return Promise.resolve(window.YT)
+  if (apiPromise) return apiPromise
+
+  apiPromise = new Promise((resolve, reject) => {
+    const prevReady = window.onYouTubeIframeAPIReady
+    window.onYouTubeIframeAPIReady = () => {
+      prevReady?.()
+      if (window.YT?.Player) resolve(window.YT)
+      else reject(new Error('YouTube IFrame API failed to initialize'))
+    }
+
+    const existing = document.querySelector<HTMLScriptElement>('script[src="https://www.youtube.com/iframe_api"]')
+    if (!existing) {
+      const tag = document.createElement('script')
+      tag.src = 'https://www.youtube.com/iframe_api'
+      tag.async = true
+      tag.onerror = () => {
+        apiPromise = null
+        reject(new Error('Failed to load YouTube IFrame API'))
+      }
+      document.head.appendChild(tag)
+    }
+  })
+
+  return apiPromise
+}

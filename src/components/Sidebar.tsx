@@ -1,58 +1,184 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
-import { Download, Home, Library, ListMusic, Search, Settings, type LucideIcon } from 'lucide-react'
+import { Home, Library, ListMusic, Moon, Plus, Search, Settings, Sun, Tv, type LucideIcon } from 'lucide-react'
+import { useTheme } from '../theme/ThemeContext'
+import { usePlayer } from '../audio/PlayerContext'
+import { useLibrary } from '../state/LibraryContext'
+import { useLens } from '../hooks/useLens'
+import { SonicLogo } from './SonicLogo'
+
 export type View = 'home' | 'search' | 'library' | 'playlists' | 'downloads' | 'now'
-const items: [View, string, LucideIcon][] = [['home', 'Home', Home], ['search', 'Search', Search], ['downloads', 'Downloads', Download], ['library', 'Library', Library], ['playlists', 'Playlists', ListMusic]]
-const item = 'nav-item relative z-[1] flex items-center gap-3 rounded-xl px-3 py-2 text-sm transition max-md:min-w-0 max-md:flex-1 max-md:flex-col max-md:gap-0.5 max-md:px-1 max-md:text-[10px]'
 
-type Box = { x: number; y: number; w: number; h: number }
-const same = (a: Box | null, b: Box | null) => a === b || (!!a && !!b && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h)
+type Item = [View, string, LucideIcon]
+const browse: Item[] = [['home', 'Home', Home], ['search', 'Search', Search]]
+const yours: Item[] = [['library', 'Library', Library], ['playlists', 'Playlists', ListMusic], ['downloads', 'YouTube', Tv]]
+const tabs: Item[] = [['home', 'Home', Home], ['library', 'Library', Library], ['playlists', 'Playlists', ListMusic], ['downloads', 'YouTube', Tv]]
 
-/* .nav-shell = kotak tetap. Classic: shell solid. Glass: shell transparan, .surface-pill di dalamnya menjadi pil melayang.
-   .nav-ind = lensa kaca yang meluncur (pegas) dan berubah bentuk saat pindah item; hanya terlihat pada mode Liquid Glass.
-   Settings adalah item navigasi tersendiri (bukan hanya ikon kecil di header) agar toggle Liquid Glass mudah ditemukan, terutama di HP. */
-export default function Sidebar({ view, go, onSettings }: { view: View; go: (v: View) => void; onSettings: () => void }) {
-  const pill = useRef<HTMLDivElement>(null)
-  const [box, setBox] = useState<Box | null>(null)
-  const [moving, setMoving] = useState(false)
-  const first = useRef(true); const timer = useRef<number>()
+interface Props {
+  view: View
+  go: (v: View) => void
+  onSearch: () => void
+  onSettings: () => void
+  selectedPlaylistId: string | null
+  onOpenPlaylist: (id: string | null) => void
+  compact: boolean
+}
 
-  const measure = useCallback(() => {
-    const root = pill.current; const el = root?.querySelector<HTMLElement>('[aria-current="true"]')
-    const next = el ? { x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight } : null
-    setBox(prev => (same(prev, next) ? prev : next))
-  }, [])
+/**
+ * Desktop: floating living Liquid Glass sidebar with elastic lens + live playlist links.
+ * Mobile: iOS 26 style tab pill + detached circular search button.
+ */
+export default function Sidebar({ view, go, onSearch, onSettings, selectedPlaylistId, onOpenPlaylist, compact }: Props) {
+  const { surface, toggleSurface } = useTheme()
+  const player = usePlayer()
+  const lib = useLibrary()
+  const desk = useLens(view)
+  const mob = useLens(view)
 
-  useLayoutEffect(() => {
-    measure()
-    if (first.current) { first.current = false; return }
-    setMoving(true); window.clearTimeout(timer.current); timer.current = window.setTimeout(() => setMoving(false), 650)
-  }, [view, measure])
+  const open = (v: View) => {
+    if (v === 'search') {
+      onSearch()
+      return
+    }
+    if (v === 'playlists') onOpenPlaylist(null)
+    go(v)
+  }
 
-  // Ukur ulang saat ukuran pil berubah (rotasi layar, breakpoint md, font selesai dimuat)
-  useEffect(() => {
-    const root = pill.current; if (!root) return
-    const ro = new ResizeObserver(measure); ro.observe(root)
-    return () => { ro.disconnect(); window.clearTimeout(timer.current) }
-  }, [measure])
+  const item = ([v, label, I]: Item) => (
+    <button
+      key={v}
+      type="button"
+      className="sb__item"
+      data-current={view === v}
+      aria-current={view === v ? 'page' : undefined}
+      onClick={() => open(v)}
+    >
+      <I size={19} strokeWidth={2} aria-hidden="true" />
+      {label}
+    </button>
+  )
 
   return (
-    <nav aria-label="Navigasi utama" className="nav-shell fixed z-40 max-md:inset-x-0 md:inset-y-0 md:w-60 md:p-2 max-md:px-2 max-md:py-1">
-      <div ref={pill} className="surface-pill relative flex w-full max-md:justify-around max-md:px-1 md:h-fit md:flex-col md:gap-1 md:p-3">
-        {box && <span aria-hidden="true" className="nav-ind" data-moving={moving || undefined}
-          style={{ '--x': `${box.x}px`, '--y': `${box.y}px`, '--w': `${box.w}px`, '--h': `${box.h}px` } as CSSProperties} />}
-        <div className="mb-6 hidden items-center gap-2 text-xl font-bold tracking-tight md:flex">
-          <span className="h-3 w-3 rounded-full bg-gradient-to-br from-accent to-volt shadow-[0_0_14px] shadow-volt" />Sonic
+    <>
+      <aside className="sb lg-sheet lg-live" aria-label="Main navigation">
+        <div className="sb__brand">
+          <SonicLogo size={28} playing={player.playing} />
+          <span>Sonic</span>
         </div>
-        {items.map(([v, label, I]) => (
-          <button key={v} onClick={() => go(v)} aria-current={view === v}
-            className={`${item} ${view === v ? 'text-white' : 'text-white/60 hover:text-white'}`}>
-            <I size={20} />{label}
+
+        <div ref={desk.ref} className="sb__nav">
+          {desk.style && (
+            <span
+              className="nav-lens"
+              data-moving={desk.moving || undefined}
+              style={desk.style}
+              aria-hidden="true"
+            />
+          )}
+          <p className="sb__label mono">Browse</p>
+          {browse.map(item)}
+          <p className="sb__label mono">Your Music</p>
+          {yours.map(item)}
+        </div>
+
+        {/* User Playlists quick list */}
+        <div className="sb__playlists">
+          <div className="sb__pl-head">
+            <span className="mono">Playlists</span>
+            <button
+              type="button"
+              className="sb__pl-add"
+              aria-label="Create playlist"
+              title="Open Playlists"
+              onClick={() => {
+                onOpenPlaylist(null)
+                go('playlists')
+              }}
+            >
+              <Plus size={14} />
+            </button>
+          </div>
+          {lib.playlists.length === 0 ? (
+            <button
+              type="button"
+              className="sb__pl-item"
+              onClick={() => {
+                onOpenPlaylist(null)
+                go('playlists')
+              }}
+            >
+              <span>Create your first…</span>
+              <span className="mono">+</span>
+            </button>
+          ) : (
+            lib.playlists.map(pl => (
+              <button
+                key={pl.id}
+                type="button"
+                className="sb__pl-item"
+                data-active={view === 'playlists' && selectedPlaylistId === pl.id}
+                onClick={() => {
+                  onOpenPlaylist(pl.id)
+                  go('playlists')
+                }}
+              >
+                <span>{pl.name}</span>
+                <span className="mono">{String(pl.tracks.length).padStart(2, '0')}</span>
+              </button>
+            ))
+          )}
+        </div>
+
+        <div className="sb__foot">
+          <button type="button" className="sb__item" onClick={onSettings} aria-haspopup="dialog">
+            <Settings size={19} aria-hidden="true" />
+            Settings
           </button>
-        ))}
-        <button onClick={onSettings} aria-haspopup="dialog" className={`${item} text-white/60 hover:text-white md:mt-3 md:border-t md:border-white/10 md:pt-3`}>
-          <Settings size={20} />Settings
+          <button
+            type="button"
+            className="sb__icon"
+            onClick={toggleSurface}
+            aria-label={surface === 'light' ? 'Switch to Dark OLED' : 'Switch to Daylight'}
+            title={surface === 'light' ? 'Dark OLED' : 'Daylight'}
+          >
+            {surface === 'light' ? <Moon size={16} /> : <Sun size={16} />}
+          </button>
+        </div>
+      </aside>
+
+      <nav className="tabbar-wrap" data-compact={compact} aria-label="Main navigation">
+        <div ref={mob.ref} className="tabbar lg-pill lg-live">
+          {mob.style && (
+            <span
+              className="nav-lens"
+              data-moving={mob.moving || undefined}
+              style={mob.style}
+              aria-hidden="true"
+            />
+          )}
+          {tabs.map(([v, label, I]) => (
+            <button
+              key={v}
+              type="button"
+              className="tabbar__item"
+              data-current={view === v}
+              aria-current={view === v ? 'page' : undefined}
+              aria-label={label}
+              onClick={() => open(v)}
+            >
+              <I size={21} aria-hidden="true" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          className="tabbar__search lg-circle lg-live"
+          data-current={view === 'search'}
+          aria-label="Search"
+          onClick={onSearch}
+        >
+          <Search size={22} aria-hidden="true" />
         </button>
-      </div>
-    </nav>
+      </nav>
+    </>
   )
 }

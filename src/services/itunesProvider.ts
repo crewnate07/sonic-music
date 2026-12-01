@@ -58,6 +58,7 @@ const toTrack = async (t: iTunesTrack): Promise<Track> => {
     artwork: finalArtwork,
     downloadUrl: undefined,
     downloadAllowed: false,
+    genre: t.primaryGenreName || undefined,
   }
 }
 

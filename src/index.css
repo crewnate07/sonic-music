@@ -1,5 +1,22 @@
-@tailwind base;@tailwind components;@tailwind utilities;
-body{@apply bg-ink text-white antialiased}
-input[type=range]{@apply h-1 cursor-pointer appearance-none rounded-full bg-white/15 accent-volt}
-.fade-in{animation:f .35s ease both}@keyframes f{from{opacity:0;transform:translateY(8px)}}
-/* Pencahayaan latar kini ada di styles/glass.css (hanya aktif pada mode Liquid Glass). */
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html,
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Display', system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.fade-in {
+  animation: f 0.35s ease both;
+}
+@keyframes f {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}

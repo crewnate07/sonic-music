@@ -1,14 +1,25 @@
-import { useState, useEffect } from 'react'
+import { useEffect, useState } from 'react'
+import { ArrowRight, Eye, EyeOff, Lock, Moon, Sun } from 'lucide-react'
+import { useTheme } from '../theme/ThemeContext'
+import { SonicLogo } from './SonicLogo'
+import './password-gate.css'
 
 const CORRECT_PASSWORD = 'sonic2026' // Ganti password ini
 
+const WAVE_HEIGHTS = [
+  24, 42, 68, 36, 86, 54, 96, 62, 44, 78, 92, 48, 32, 74, 88, 56,
+  40, 82, 98, 60, 38, 70, 50, 90, 46, 30, 64, 42, 26,
+]
+
 export function PasswordGate({ children }: { children: React.ReactNode }) {
+  const { glass, setGlass, surface, toggleSurface } = useTheme()
   const [password, setPassword] = useState('')
+  const [showPassword, setShowPassword] = useState(false)
   const [authenticated, setAuthenticated] = useState(false)
   const [error, setError] = useState('')
+  const [shake, setShake] = useState(false)
 
   useEffect(() => {
-    // Check session
     const auth = sessionStorage.getItem('sonic_auth')
     if (auth === 'true') {
       setAuthenticated(true)
@@ -21,8 +32,10 @@ export function PasswordGate({ children }: { children: React.ReactNode }) {
       sessionStorage.setItem('sonic_auth', 'true')
       setAuthenticated(true)
     } else {
-      setError('Password salah')
+      setError('Incorrect access key. Please try again.')
       setPassword('')
+      setShake(false)
+      requestAnimationFrame(() => setShake(true))
     }
   }
 
@@ -31,46 +44,107 @@ export function PasswordGate({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <div className="fixed inset-0 bg-gradient-to-br from-purple-900 via-black to-pink-900 flex items-center justify-center p-4">
-      <div className="max-w-md w-full bg-white/5 backdrop-blur-xl rounded-2xl border border-white/10 p-8">
-        <div className="text-center mb-8">
-          <div className="inline-flex items-center gap-2 mb-4">
-            <span className="h-4 w-4 rounded-full bg-gradient-to-br from-purple-500 to-pink-500 shadow-lg shadow-purple-500/50" />
-            <h1 className="text-2xl font-bold">Sonic</h1>
-          </div>
-          <p className="text-white/60 text-sm">Music Downloader - Private Access</p>
+    <div className="pg" data-surface={surface}>
+      {/* Layer 01: Crisp architectural grid + acoustic waveform refracting behind the glass */}
+      <div className="pg__grid" aria-hidden="true" />
+      <div className="pg__backdrop" aria-hidden="true">
+        <div className="pg__monument">SONIC</div>
+        <div className="pg__wave">
+          {WAVE_HEIGHTS.map((h, idx) => (
+            <i key={idx} style={{ height: `${h}%` }} />
+          ))}
+        </div>
+      </div>
+
+      {/* Floating top controls */}
+      <div className="pg__top">
+        <div className="pg__top-pill pg__glass-pill">
+          <Lock size={12} aria-hidden="true" />
+          <span>Private Vault</span>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label htmlFor="password" className="block text-sm font-medium mb-2">
-              Password
-            </label>
+        <div className="pg__top-controls pg__glass-pill">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={glass}
+            aria-label="Toggle Liquid Glass"
+            onClick={() => setGlass(!glass)}
+            className="pg__mini-btn"
+          >
+            <span className="pg__dot" data-on={glass} aria-hidden="true" />
+            <span>Glass {glass ? 'On' : 'Off'}</span>
+          </button>
+          <button
+            type="button"
+            aria-label={surface === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+            onClick={toggleSurface}
+            className="pg__mini-btn pg__mini-btn--sq"
+          >
+            {surface === 'light' ? <Moon size={14} /> : <Sun size={14} />}
+          </button>
+        </div>
+      </div>
+
+      {/* Layer 02: Floating True Liquid Glass Vault Card */}
+      <div
+        className={`pg__card${shake ? ' pg__card--shake' : ''}`}
+        onAnimationEnd={() => setShake(false)}
+      >
+        <div className="pg__brand-row">
+          <div className="pg__brand">
+            <SonicLogo size={26} />
+            <span>Sonic</span>
+          </div>
+          <span className="pg__badge">ACCESS 01</span>
+        </div>
+
+        <h1 className="pg__title">
+          Private <em>access.</em>
+        </h1>
+        <p className="pg__sub">
+          Enter your access key to unlock the Sonic optical music player &amp; archive.
+        </p>
+
+        <form onSubmit={handleSubmit}>
+          <label htmlFor="password" className="pg__field-label">
+            Access Key
+          </label>
+          <div className="pg__input-wrap" data-error={Boolean(error)}>
             <input
               id="password"
-              type="password"
+              type={showPassword ? 'text' : 'password'}
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={(e) => {
+                setPassword(e.target.value)
+                if (error) setError('')
+              }}
               placeholder="Enter password"
-              className="w-full px-4 py-3 bg-black/30 border border-white/10 rounded-xl focus:outline-none focus:border-purple-500 transition-colors"
+              className="pg__input"
+              autoComplete="current-password"
               autoFocus
             />
-            {error && (
-              <p className="mt-2 text-sm text-red-400">{error}</p>
-            )}
+            <button
+              type="button"
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+              onClick={() => setShowPassword(v => !v)}
+              className="pg__eye"
+            >
+              {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+            </button>
           </div>
+          {error && <p className="pg__error" role="alert">{error}</p>}
 
-          <button
-            type="submit"
-            className="w-full py-3 bg-gradient-to-r from-purple-500 to-pink-500 rounded-xl font-medium hover:shadow-lg hover:shadow-purple-500/30 transition-all"
-          >
-            Unlock
+          <button type="submit" className="pg__submit">
+            <span>Unlock Sonic</span>
+            <ArrowRight size={16} aria-hidden="true" />
           </button>
         </form>
 
-        <p className="mt-6 text-xs text-white/40 text-center">
-          Personal use only. Contact owner for access.
-        </p>
+        <div className="pg__foot">
+          <span>Personal Use Only</span>
+          <span>Session Auth</span>
+        </div>
       </div>
     </div>
   )
