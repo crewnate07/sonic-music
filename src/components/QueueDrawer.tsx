@@ -9,7 +9,7 @@ function sourceBadge(t: Track): { label: string; isVibe: boolean } {
   if (t.source === 'ai' || t.sourceLabel === 'Sonic Vibe') {
     return { label: 'Sonic Vibe', isVibe: true }
   }
-  if (t.sourceLabel === 'Community Mix' || t.sourceLabel === 'Community YT') {
+  if (t.sourceLabel === 'Community Mix' || t.sourceLabel === 'Community YT' || t.sourceLabel === 'On Repeat') {
     return { label: t.sourceLabel, isVibe: true }
   }
   if (t.sourceLabel) return { label: t.sourceLabel, isVibe: false }

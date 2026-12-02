@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Maximize2, Pause, Play, Radio, RefreshCw } from 'lucide-react'
 import { buildHomeFeed, type HomeFeed } from '../services/tasteEngine'
+import { getCooldownArtists, getTimeSlotTopArtists } from '../services/tasteMemory'
 import TrackRow from '../components/TrackRow'
 import { usePlayer } from '../audio/PlayerContext'
 import { useLibrary } from '../state/LibraryContext'
@@ -49,7 +50,13 @@ export default function Home({ onOpenNowPlaying }: { onOpenNowPlaying: () => voi
       setRefreshing(true)
       setErr(false)
 
-      buildHomeFeed(lib.recent, [...lib.liked, ...auth.ytLiked], ac.signal)
+      buildHomeFeed(
+        lib.recent,
+        [...lib.liked, ...auth.ytLiked],
+        ac.signal,
+        getTimeSlotTopArtists(4),
+        getCooldownArtists(),
+      )
         .then(res => {
           if (ac.signal.aborted) return
           cachedFeed = res

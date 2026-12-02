@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import type { Track } from '../types'
+import { recordTrackLikeSignal } from '../services/tasteMemory'
 
 export interface Playlist {
   id: string
@@ -63,6 +64,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const toggleLike = useCallback((track: Track) => {
     setLiked(prev => {
       const exists = prev.some(t => t.id === track.id)
+      recordTrackLikeSignal(track, !exists)
       return exists ? prev.filter(t => t.id !== track.id) : [track, ...prev]
     })
   }, [])

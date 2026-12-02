@@ -1,5 +1,6 @@
 import { provider } from './catalogProvider'
 import { fetchQueueBridge, type TrackRef } from './queueBridge'
+import { pickSameEcosystemOnRepeat, rerankByTasteMemory } from './tasteMemory'
 import {
   diversifyTracks,
   extractArtistAndTitle,
@@ -78,12 +79,32 @@ export async function fetchRadioTracks(
     const priorityTracks = clean.filter(isHighSignal)
     const regularTracks = clean.filter(t => !isHighSignal(t))
     const ordered = [...priorityTracks, ...shuffleArr(regularTracks)]
-    return diversifyTracks(ordered, {
+    const diversified = diversifyTracks(ordered, {
       maxPerArtist,
       limit: 16,
       excludeIds,
       excludeTitles,
     })
+    const reranked = rerankByTasteMemory(diversified)
+
+    // Smart 75/25 Familiar + Discovery Ratio: weave up to 3 Same-Ecosystem On-Repeat tracks at slots 2, 6, 10
+    const onRepeat = pickSameEcosystemOnRepeat({
+      seed,
+      poolTracks: [...candidates, ...reranked],
+      excludeIds: new Set([...excludeIds, ...reranked.map(t => t.id)]),
+      excludeTitles: new Set([...excludeTitles, ...reranked.map(t => normTitle(t.title)).filter(Boolean)]),
+      vibe,
+      limit: 3,
+    })
+    if (onRepeat.length === 0) return reranked
+
+    const merged = [...reranked]
+    const slots = [2, 6, 10]
+    onRepeat.forEach((track, i) => {
+      const targetIdx = Math.min(slots[i] ?? merged.length, merged.length)
+      merged.splice(targetIdx, 0, track)
+    })
+    return merged.slice(0, 18)
   }
 
   // 1. Primary: Cross-Platform Queue Bridge (`/api/yt-bridge`) with invisible AI curator + 12h cache

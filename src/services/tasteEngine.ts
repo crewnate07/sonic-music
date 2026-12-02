@@ -351,11 +351,18 @@ export async function buildHomeFeed(
   recent: readonly Track[],
   liked: readonly Track[],
   signal?: AbortSignal,
+  timeSlotArtists: readonly string[] = [],
+  cooldownArtists: readonly string[] = [],
 ): Promise<HomeFeed> {
   const profile = buildTasteProfile(recent, liked)
+  const cooldownSet = new Set(cooldownArtists.map(normArtist).filter(Boolean))
 
-  // Pick 6 distinct artist/genre queries from the user's sonic neighborhood
-  const queries = shuffleArr(profile.relatedArtists).slice(0, 6)
+  // Blend time-of-day favorite artists (Spotify Daylist vibe) at the front, skipping 24h-cooled artists
+  const boostedPool = [
+    ...timeSlotArtists.filter(a => !cooldownSet.has(normArtist(a))),
+    ...shuffleArr(profile.relatedArtists).filter(a => !cooldownSet.has(normArtist(a))),
+  ]
+  const queries = [...new Set(boostedPool)].slice(0, 6)
   if (profile.topGenres[0] && queries.length < 7) {
     queries.push(`${profile.topGenres[0]} essentials`)
   }

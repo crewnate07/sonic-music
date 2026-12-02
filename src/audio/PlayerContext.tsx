@@ -11,6 +11,12 @@ import {
   type YTPlayerInstance,
 } from '../services/youtubeEngine'
 import { fetchRadioTracks, type RadioVibe } from '../services/radioService'
+import {
+  getCooldownArtists,
+  recordTrackCompleted,
+  recordTrackFastSkip,
+  recordTrackHeard,
+} from '../services/tasteMemory'
 import { TimeProvider, timeStore } from './TimeContext'
 import {
   appendUpNextTracks,
@@ -127,6 +133,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const radioInFlightRef = useRef(false)
   const consecutiveErrorsRef = useRef(0)
   const markedListenedIdRef = useRef<string | null>(null)
+  const markedHeardIdRef = useRef<string | null>(null)
+  const markedCompletedIdRef = useRef<string | null>(null)
 
   const ytHostRef = useRef<HTMLDivElement>(null)
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null)
@@ -327,7 +335,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         const exclude = replaceUpcoming
           ? [seed, ...snapshot.priorityQueue, ...snapshot.history.slice(-10)]
           : [seed, ...snapshot.priorityQueue, ...snapshot.upNextQueue, ...snapshot.history.slice(-10)]
-        const skippedTracks = snapshot.skippedSignals.map(s => ({ title: s.title, artist: s.artist }))
+        const cooldownTracks = getCooldownArtists().map(artist => ({ title: '', artist }))
+        const skippedTracks = [
+          ...snapshot.skippedSignals.map(s => ({ title: s.title, artist: s.artist })),
+          ...cooldownTracks,
+        ]
         const recentHistory = snapshot.listenedHistory
           .filter(t => t.id !== seed.id)
           .slice(-5)
@@ -688,14 +700,23 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     })
   }, [playing, currentTrack])
 
-  // Record a track into listenedHistory once genuinely heard >= 15s (zero re-render on ticks!)
+  // Record implicit Taste Memory signals cleanly via timeStore (zero re-render on ticks!)
   useEffect(() => {
-    return timeStore.subscribe(({ time }) => {
+    return timeStore.subscribe(({ time, duration }) => {
       const cur = qStateRef.current.current
-      if (!cur || time < 15) return
-      if (markedListenedIdRef.current === cur.id) return
-      markedListenedIdRef.current = cur.id
-      setQState(prev => recordListenedTrack(prev, cur))
+      if (!cur) return
+      if (time >= 15 && markedListenedIdRef.current !== cur.id) {
+        markedListenedIdRef.current = cur.id
+        setQState(prev => recordListenedTrack(prev, cur))
+      }
+      if (time >= 20 && markedHeardIdRef.current !== cur.id) {
+        markedHeardIdRef.current = cur.id
+        recordTrackHeard(cur)
+      }
+      if (duration > 30 && time >= duration * 0.8 && markedCompletedIdRef.current !== cur.id) {
+        markedCompletedIdRef.current = cur.id
+        recordTrackCompleted(cur)
+      }
     })
   }, [])
 
@@ -785,6 +806,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         const dur = timeStore.getDuration()
         let shouldRescue = false
         if (cur && elapsed > 0.5 && elapsed < 15 && (dur > 45 || dur === 0)) {
+          recordTrackFastSkip(cur)
           const updated = recordSkipSignal(qStateRef.current, cur)
           qStateRef.current = updated
           setQState(updated)
