@@ -126,6 +126,8 @@ npm run build
 | `NVIDIA_API_KEY` | Server only | Tier 3 AI curator (`NVIDIA_MODEL`, default `nvidia/nemotron-3.5-bolt-e4b`) |
 | `GEMINI_API_KEY` | Server only | Tier 4 AI curator (`GEMINI_MODEL`, default `gemini-2.5-flash`) |
 | `AI_STRATEGY` | Server only | Optional routing mode: `fallback` *(default)* or `round-robin` |
+| `UPSTASH_REDIS_REST_URL` | Server only | Optional Upstash Redis / Vercel KV URL for encrypted cross-device queue & Taste Memory sync |
+| `UPSTASH_REDIS_REST_TOKEN` | Server only | Optional Upstash Redis / Vercel KV REST token (also supports `KV_REST_API_URL` / `KV_REST_API_TOKEN`) |
 
 > **Google OAuth Redirect URI:** `https://sonic-music-one.vercel.app/api/auth?action=callback`
 

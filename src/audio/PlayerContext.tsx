@@ -12,11 +12,20 @@ import {
 } from '../services/youtubeEngine'
 import { fetchRadioTracks, type RadioVibe } from '../services/radioService'
 import {
+  exportTasteMemorySnapshot,
   getCooldownArtists,
+  mergeTasteMemorySnapshot,
   recordTrackCompleted,
   recordTrackFastSkip,
   recordTrackHeard,
 } from '../services/tasteMemory'
+import {
+  buildCloudQueueSnapshot,
+  getDeviceId,
+  pullCloudState,
+  pushCloudState,
+} from '../services/cloudSync'
+import { useAuth } from '../state/AuthContext'
 import { TimeProvider, timeStore } from './TimeContext'
 import {
   appendUpNextTracks,
@@ -70,6 +79,8 @@ interface Ctx {
   playbackMode: PlaybackMode
   hasYouTubeKey: boolean
   videoExpanded: boolean
+  cloudSyncStatus: 'off' | 'idle' | 'syncing' | 'synced'
+  syncQueueNow(): Promise<void>
   setPlaybackMode(m: PlaybackMode): void
   setVideoExpanded(v: boolean): void
   refreshYouTubeConfig(): void
@@ -105,7 +116,9 @@ const audioEl = new Audio()
 const MAX_CONSECUTIVE_ERRORS = 3
 
 export function PlayerProvider({ children }: { children: ReactNode }) {
+  const auth = useAuth()
   const [qState, setQState] = useState<QueueState>(createInitialQueueState)
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<'off' | 'idle' | 'syncing' | 'synced'>('off')
   const [playing, setPlaying] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string>()
@@ -135,6 +148,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const markedListenedIdRef = useRef<string | null>(null)
   const markedHeardIdRef = useRef<string | null>(null)
   const markedCompletedIdRef = useRef<string | null>(null)
+  const cloudEnabledRef = useRef(false)
+  const lastCloudTsRef = useRef(0)
+  const suppressNextPushRef = useRef(false)
+  const cloudHydratedRef = useRef(false)
+  const cloudPushTimerRef = useRef<number>()
 
   const ytHostRef = useRef<HTMLDivElement>(null)
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null)
@@ -155,6 +173,95 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     savePersistedQueue(qState)
   }, [qState])
+
+  // Cross-device encrypted cloud pull (on sign-in, tab focus, or manual pull)
+  const syncQueueNow = useCallback(async () => {
+    if (!auth.user) return
+    setCloudSyncStatus('syncing')
+    const res = await pullCloudState()
+    cloudEnabledRef.current = res.enabled
+    if (!res.enabled) {
+      setCloudSyncStatus('off')
+      return
+    }
+    const remote = res.state
+    if (remote && remote.updatedAt > lastCloudTsRef.current) {
+      lastCloudTsRef.current = remote.updatedAt
+      if (remote.tasteMemory) mergeTasteMemorySnapshot(remote.tasteMemory)
+      // Apply remote queue only if it came from a different device (or on initial hydration)
+      if (remote.queue && (remote.deviceId !== getDeviceId() || !cloudHydratedRef.current)) {
+        suppressNextPushRef.current = true
+        setQState(prev => ({
+          ...prev,
+          current: remote.queue.current ?? prev.current,
+          priorityQueue: Array.isArray(remote.queue.priorityQueue) ? remote.queue.priorityQueue : prev.priorityQueue,
+          upNextQueue: Array.isArray(remote.queue.upNextQueue) ? remote.queue.upNextQueue : prev.upNextQueue,
+          originalUpNext: Array.isArray(remote.queue.originalUpNext) ? remote.queue.originalUpNext : prev.originalUpNext,
+          shuffle: typeof remote.queue.shuffle === 'boolean' ? remote.queue.shuffle : prev.shuffle,
+          repeat: remote.queue.repeat ?? prev.repeat,
+          autoplay: typeof remote.queue.autoplay === 'boolean' ? remote.queue.autoplay : prev.autoplay,
+        }))
+        if (remote.queue.current && !playingRef.current) {
+          timeStore.setDuration(remote.queue.current.duration || 0)
+        }
+      }
+    }
+    cloudHydratedRef.current = true
+    setCloudSyncStatus('synced')
+  }, [auth.user])
+
+  // Auto-pull on sign-in & whenever user switches back to tab on HP/Laptop
+  useEffect(() => {
+    if (!auth.user) {
+      cloudEnabledRef.current = false
+      cloudHydratedRef.current = false
+      setCloudSyncStatus('off')
+      return
+    }
+    void syncQueueNow()
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void syncQueueNow()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [auth.user, syncQueueNow])
+
+  // Debounced encrypted push to cloud whenever local queue mutates while signed in
+  useEffect(() => {
+    if (!auth.user || !cloudEnabledRef.current || !cloudHydratedRef.current) return
+    if (suppressNextPushRef.current) {
+      suppressNextPushRef.current = false
+      return
+    }
+    window.clearTimeout(cloudPushTimerRef.current)
+    cloudPushTimerRef.current = window.setTimeout(() => {
+      const ts = Date.now()
+      lastCloudTsRef.current = ts
+      setCloudSyncStatus('syncing')
+      void pushCloudState({
+        deviceId: getDeviceId(),
+        updatedAt: ts,
+        queue: buildCloudQueueSnapshot(qStateRef.current),
+        tasteMemory: exportTasteMemorySnapshot(),
+      }).then(r => {
+        if (!r.enabled) {
+          cloudEnabledRef.current = false
+          setCloudSyncStatus('off')
+        } else {
+          setCloudSyncStatus(r.ok ? 'synced' : 'idle')
+        }
+      })
+    }, 1500)
+    return () => window.clearTimeout(cloudPushTimerRef.current)
+  }, [
+    auth.user,
+    qState.current,
+    qState.priorityQueue,
+    qState.upNextQueue,
+    qState.shuffle,
+    qState.repeat,
+    qState.autoplay,
+  ])
 
   // Sync restored track duration into timeStore on cold boot
   useEffect(() => {
@@ -761,6 +868,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       playbackMode,
       hasYouTubeKey,
       videoExpanded,
+      cloudSyncStatus,
+      syncQueueNow,
       setPlaybackMode,
       setVideoExpanded,
       refreshYouTubeConfig,
@@ -870,6 +979,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       playbackMode,
       hasYouTubeKey,
       videoExpanded,
+      cloudSyncStatus,
+      syncQueueNow,
       setPlaybackMode,
       refreshYouTubeConfig,
       loadAudioForTrack,

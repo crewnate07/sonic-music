@@ -404,6 +404,73 @@ export function pickSameEcosystemOnRepeat(opts: {
   return picked
 }
 
+export interface TasteMemorySnapshot {
+  tracks: Record<string, TrackMemory>
+  artists: Record<string, ArtistMemory>
+}
+
+/** Exports compact top Taste Memory entries for encrypted cross-device cloud sync. */
+export function exportTasteMemorySnapshot(): TasteMemorySnapshot {
+  const store = readMemory()
+  const topTracks = Object.entries(store.tracks)
+    .sort((a, b) => b[1].lastPlayedAt - a[1].lastPlayedAt)
+    .slice(0, 45)
+  const topArtists = Object.entries(store.artists)
+    .sort((a, b) => b[1].lastInteractedAt - a[1].lastInteractedAt)
+    .slice(0, 50)
+  return {
+    tracks: Object.fromEntries(topTracks),
+    artists: Object.fromEntries(topArtists),
+  }
+}
+
+/** Merges remote cloud Taste Memory cleanly into local Taste Memory without losing local plays. */
+export function mergeTasteMemorySnapshot(remote?: TasteMemorySnapshot | null): void {
+  if (!remote || typeof remote !== 'object') return
+  const local = readMemory()
+
+  if (remote.tracks && typeof remote.tracks === 'object') {
+    for (const [id, rMem] of Object.entries(remote.tracks)) {
+      if (!rMem || !isTrackPersistable(rMem.track)) continue
+      const lMem = local.tracks[id]
+      if (!lMem) {
+        local.tracks[id] = rMem
+      } else {
+        local.tracks[id] = {
+          track: rMem.lastPlayedAt > lMem.lastPlayedAt ? rMem.track : lMem.track,
+          plays: Math.max(lMem.plays, rMem.plays),
+          completes: Math.max(lMem.completes, rMem.completes),
+          skips: Math.max(lMem.skips, rMem.skips),
+          score: rMem.lastPlayedAt > lMem.lastPlayedAt ? rMem.score : lMem.score,
+          slots: { ...lMem.slots, ...rMem.slots },
+          lastPlayedAt: Math.max(lMem.lastPlayedAt, rMem.lastPlayedAt),
+        }
+      }
+    }
+  }
+
+  if (remote.artists && typeof remote.artists === 'object') {
+    for (const [key, rArt] of Object.entries(remote.artists)) {
+      if (!rArt || !rArt.name) continue
+      const lArt = local.artists[key]
+      if (!lArt) {
+        local.artists[key] = rArt
+      } else {
+        local.artists[key] = {
+          name: lArt.name || rArt.name,
+          score: rArt.lastInteractedAt > lArt.lastInteractedAt ? rArt.score : lArt.score,
+          recentSkips: rArt.lastInteractedAt > lArt.lastInteractedAt ? rArt.recentSkips : lArt.recentSkips,
+          cooldownUntil: Math.max(lArt.cooldownUntil, rArt.cooldownUntil),
+          slots: { ...lArt.slots, ...rArt.slots },
+          lastInteractedAt: Math.max(lArt.lastInteractedAt, rArt.lastInteractedAt),
+        }
+      }
+    }
+  }
+
+  writeMemory(local)
+}
+
 /**
  * Re-ranks bridge candidates using the user's personal Taste Memory:
  * - Drops artists currently in 24h skip cooldown

@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { ArrowDown, ArrowUp, Loader2, Play, Radio, Shuffle, Trash2, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, Cloud, Loader2, Play, Radio, Shuffle, Trash2, X } from 'lucide-react'
 import { usePlayer } from '../audio/PlayerContext'
 import { fmt, thumbOf } from '../lib'
 import type { Track } from '../types'
@@ -112,6 +112,18 @@ export default function QueueDrawer({ open, onClose }: { open: boolean; onClose:
             </p>
           </div>
           <div className="qd__head-actions">
+            {p.cloudSyncStatus !== 'off' && (
+              <button
+                type="button"
+                className="qd__chip"
+                onClick={() => void p.syncQueueNow()}
+                disabled={p.cloudSyncStatus === 'syncing'}
+                title="Sync antrean antar-device (Laptop ↔ HP)"
+              >
+                {p.cloudSyncStatus === 'syncing' ? <Loader2 size={13} className="animate-spin" /> : <Cloud size={13} />}
+                {p.cloudSyncStatus === 'syncing' ? 'Sync…' : 'Cloud'}
+              </button>
+            )}
             <button
               type="button"
               className="qd__chip"

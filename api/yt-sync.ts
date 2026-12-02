@@ -1,6 +1,52 @@
-import { ensureFreshAccessToken, readSession } from './_authCrypto.js'
+import crypto from 'node:crypto'
+import {
+  decryptJson,
+  encryptJson,
+  ensureFreshAccessToken,
+  readSession,
+  verifySameOriginPost,
+} from './_authCrypto.js'
 
 const PLAYLIST_ID_RE = /^[a-zA-Z0-9_-]{2,64}$/
+const MAX_CLOUD_BYTES = 96 * 1024 // 96 KB cap per user
+const CLOUD_TTL_SEC = 60 * 60 * 24 * 90 // 90 days
+
+function getRedisConfig(): { url: string; token: string } | null {
+  const url = (process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || '').trim().replace(/\/+$/, '')
+  const token = (process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || '').trim()
+  if (!url || !token) return null
+  return { url, token }
+}
+
+function userRedisKey(sub: string): string {
+  const hash = crypto.createHash('sha256').update(sub).digest('hex').slice(0, 32)
+  return `sonic:u:${hash}:state`
+}
+
+async function redisGet(key: string): Promise<string | null> {
+  const cfg = getRedisConfig()
+  if (!cfg) return null
+  const res = await fetch(`${cfg.url}/get/${encodeURIComponent(key)}`, {
+    headers: { Authorization: `Bearer ${cfg.token}` },
+  })
+  if (!res.ok) return null
+  const data = (await res.json()) as { result?: string | null }
+  return typeof data.result === 'string' ? data.result : null
+}
+
+async function redisSetEx(key: string, value: string, ttlSec: number): Promise<boolean> {
+  const cfg = getRedisConfig()
+  if (!cfg) return false
+  const res = await fetch(cfg.url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(['SET', key, value, 'EX', ttlSec]),
+  })
+  return res.ok
+}
 
 const hashHue = (str: string): number => {
   let h = 0
@@ -96,12 +142,52 @@ export default async function handler(req: any, res: any) {
     return res.status(401).json({ error: 'Not signed in' })
   }
 
+  const kind = String(req.query?.kind || 'library').trim().toLowerCase()
+
+  // 0. Cross-Device Encrypted Queue & Taste Memory Sync (Upstash Redis / Vercel KV)
+  if (kind === 'cloud-state') {
+    const cfg = getRedisConfig()
+    if (!cfg) {
+      return res.status(200).json({ enabled: false, state: null })
+    }
+    if (!rawSession.sub) {
+      return res.status(401).json({ error: 'Missing user identity' })
+    }
+    const key = userRedisKey(rawSession.sub)
+
+    if (req.method === 'GET') {
+      const cipher = await redisGet(key)
+      const state = cipher ? decryptJson<Record<string, unknown>>(cipher) : null
+      return res.status(200).json({ enabled: true, state })
+    }
+
+    if (req.method === 'POST') {
+      if (!verifySameOriginPost(req)) {
+        return res.status(403).json({ error: 'Forbidden' })
+      }
+      const payload = req.body && typeof req.body === 'object' ? req.body : null
+      if (!payload) {
+        return res.status(400).json({ error: 'Invalid payload' })
+      }
+      const serialized = JSON.stringify(payload)
+      if (Buffer.byteLength(serialized, 'utf8') > MAX_CLOUD_BYTES) {
+        return res.status(413).json({ error: 'Payload too large' })
+      }
+      const encrypted = encryptJson(payload)
+      const ok = await redisSetEx(key, encrypted, CLOUD_TTL_SEC)
+      if (!ok) {
+        return res.status(502).json({ error: 'Cloud store error' })
+      }
+      return res.status(200).json({ enabled: true, ok: true, savedAt: Date.now() })
+    }
+
+    return res.status(405).json({ error: 'Method not allowed' })
+  }
+
   const session = await ensureFreshAccessToken(req, res, rawSession)
   if (!session) {
     return res.status(401).json({ error: 'Session expired' })
   }
-
-  const kind = String(req.query?.kind || 'library').trim().toLowerCase()
 
   // 1. Sync user's YouTube Liked Music + Playlists + build Taste Seeds
   if (kind === 'library') {
