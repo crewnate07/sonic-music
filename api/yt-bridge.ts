@@ -226,6 +226,7 @@ async function fetchListenBrainzSeedMatches(artist: string, title: string): Prom
 function getConfiguredAIProviders(seedKey: string): AIProviderSpec[] {
   const list: AIProviderSpec[] = []
 
+  // 1. Groq (blazing fast ~0.8s on LPU)
   const groqKey = process.env.GROQ_API_KEY?.trim()
   if (groqKey) {
     list.push({
@@ -233,32 +234,11 @@ function getConfiguredAIProviders(seedKey: string): AIProviderSpec[] {
       kind: 'openai',
       url: 'https://api.groq.com/openai/v1/chat/completions',
       apiKey: groqKey,
-      model: process.env.GROQ_MODEL?.trim() || 'llama-3.3-70b-versatile',
+      model: process.env.GROQ_MODEL?.trim() || 'openai/gpt-oss-20b',
     })
   }
 
-  const geminiKey = process.env.GEMINI_API_KEY?.trim()
-  if (geminiKey) {
-    const model = process.env.GEMINI_MODEL?.trim() || 'gemini-2.0-flash'
-    // Support both AI Studio keys (`AIza...`) and Vertex AI Express keys (`AQ...`)
-    const isVertexExpress = geminiKey.startsWith('AQ.')
-    const url = isVertexExpress
-      ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`
-      : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`
-    list.push({ name: 'gemini', kind: 'gemini', url, apiKey: geminiKey, model })
-  }
-
-  const nvidiaKey = process.env.NVIDIA_API_KEY?.trim()
-  if (nvidiaKey) {
-    list.push({
-      name: 'nvidia',
-      kind: 'openai',
-      url: 'https://integrate.api.nvidia.com/v1/chat/completions',
-      apiKey: nvidiaKey,
-      model: process.env.NVIDIA_MODEL?.trim() || 'meta/llama-3.3-70b-instruct',
-    })
-  }
-
+  // 2. OpenRouter (multi-model free router)
   const orKey = process.env.OPENROUTER_API_KEY?.trim()
   if (orKey) {
     list.push({
@@ -272,6 +252,29 @@ function getConfiguredAIProviders(seedKey: string): AIProviderSpec[] {
         'X-Title': 'Sonic Music',
       },
     })
+  }
+
+  // 3. NVIDIA NIM (fast edge/flash model backup)
+  const nvidiaKey = process.env.NVIDIA_API_KEY?.trim()
+  if (nvidiaKey) {
+    list.push({
+      name: 'nvidia',
+      kind: 'openai',
+      url: 'https://integrate.api.nvidia.com/v1/chat/completions',
+      apiKey: nvidiaKey,
+      model: process.env.NVIDIA_MODEL?.trim() || 'nvidia/nemotron-3.5-bolt-e4b',
+    })
+  }
+
+  // 4. Google Gemini (AI Studio `AIza...` or Vertex Express `AQ...`)
+  const geminiKey = process.env.GEMINI_API_KEY?.trim()
+  if (geminiKey) {
+    const model = process.env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash'
+    const isVertexExpress = geminiKey.startsWith('AQ.')
+    const url = isVertexExpress
+      ? `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`
+      : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`
+    list.push({ name: 'gemini', kind: 'gemini', url, apiKey: geminiKey, model })
   }
 
   if (list.length > 1 && process.env.AI_STRATEGY?.toLowerCase() === 'round-robin') {
@@ -331,18 +334,20 @@ async function callSingleAIProvider(
     return text ? parseAITracksJson(text) : []
   }
 
-  // OpenAI-compatible (Groq, NVIDIA NIM, OpenRouter)
+  // OpenAI-compatible (Groq, OpenRouter, NVIDIA NIM)
   const payload: Record<string, unknown> = {
     model: spec.model,
     temperature: 0.65,
-    max_tokens: 450,
+    max_tokens: 900,
     messages: [
       { role: 'system', content: AI_SYSTEM_PROMPT },
       { role: 'user', content: userPrompt },
     ],
   }
-  // OpenRouter free router / some NIM models don't universally accept response_format; Groq does
-  if (spec.name === 'groq' || (spec.name === 'openrouter' && spec.model !== 'openrouter/free')) {
+  // Keep reasoning effort low on gpt-oss so it responds in ~0.8s with complete JSON content
+  if (spec.name === 'groq' && spec.model.includes('gpt-oss')) {
+    payload.reasoning_effort = 'low'
+  } else if (spec.name === 'openrouter' && spec.model !== 'openrouter/free') {
     payload.response_format = { type: 'json_object' }
   }
 
