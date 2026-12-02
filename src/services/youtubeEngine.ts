@@ -136,6 +136,32 @@ export async function resolveYouTubeIds(track: Track, signal?: AbortSignal): Pro
   const cache = readCache()
   if (cache[cacheKey]?.length) return cache[cacheKey]
 
+  // 1. Primary: Server-side rotating 3-key YouTube pool + Vercel Edge CDN (24h) + Redis (30d) cache
+  try {
+    const qs = new URLSearchParams({
+      mode: 'yt-resolve',
+      artist: track.artist,
+      title: track.title,
+      duration: String(Math.round(track.duration || 0)),
+    })
+    const proxyRes = await fetch(`/api/yt-bridge?${qs.toString()}`, { signal })
+    const ct = proxyRes.headers.get('content-type') || ''
+    if (proxyRes.ok && ct.includes('application/json')) {
+      const proxyData = (await proxyRes.json()) as { ids?: string[] }
+      const ids = Array.isArray(proxyData.ids) ? proxyData.ids.filter(Boolean) : []
+      if (ids.length > 0) {
+        cache[cacheKey] = ids
+        writeCache(cache)
+        return ids
+      }
+      // Proxy worked cleanly and found 0 valid matches (no need to hit single client key)
+      return []
+    }
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') throw err
+    /* Fall through to direct client lookup in local `vite dev` without serverless */
+  }
+
   const apiKey = getYouTubeApiKey()
   if (!apiKey) return []
 
@@ -299,6 +325,27 @@ export async function searchYouTubeCatalog(query: string, signal?: AbortSignal):
   if (persisted && Date.now() - persisted.ts < 24 * 60 * 60 * 1000 && persisted.tracks.length > 0) {
     searchCache.set(key, persisted.tracks)
     return persisted.tracks
+  }
+
+  // 1. Primary: Server-side rotating 3-key YouTube pool + Vercel CDN + Redis cache
+  try {
+    const proxyRes = await fetch(`/api/yt-bridge?mode=yt-search&q=${encodeURIComponent(clean)}`, { signal })
+    const ct = proxyRes.headers.get('content-type') || ''
+    if (ct.includes('application/json')) {
+      if (proxyRes.status === 429) throw new Error('YT_POOL_QUOTA')
+      if (proxyRes.ok) {
+        const proxyData = (await proxyRes.json()) as { tracks?: Track[] }
+        const tracks = Array.isArray(proxyData.tracks) ? proxyData.tracks : []
+        if (tracks.length > 0) {
+          searchCache.set(key, tracks)
+          writeSearchStorage(key, tracks)
+        }
+        return tracks
+      }
+    }
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError' || (err as Error)?.message === 'YT_POOL_QUOTA') throw err
+    /* Fall through to direct client search in local `vite dev` without serverless */
   }
 
   const apiKey = getYouTubeApiKey()

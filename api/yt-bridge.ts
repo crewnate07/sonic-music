@@ -199,6 +199,261 @@ function toBridgeTrack(d: DeezerTrack, source: 'bridge' | 'ai', sourceLabel: str
 }
 
 const GENERIC_PLAYLIST_RE = /\b(top\s*50|top\s*100|billboard|viral\s*hits|workout\s*hits|radio\s*hits|1\s*hour|full\s*album|compilation)\b/i
+const LONG_VIDEO_SPAM_RE = /\b(\d+\s*(hours?|hrs?|h\b)|full\s*album|live\s*stream|24\/7|sleep\s*music|study\s*mix|compilation|playlist|nonstop|podcast)\b/i
+
+const exhaustedYtKeys = new Map<string, number>()
+
+function getYouTubeKeyPool(): string[] {
+  const combined = [
+    process.env.YOUTUBE_API_KEYS || '',
+    process.env.YOUTUBE_API_KEY || '',
+    process.env.VITE_YOUTUBE_API_KEY || '',
+  ]
+    .join(',')
+    .split(/[\s,;]+/)
+    .map(k => k.trim())
+    .filter(k => k.startsWith('AIza'))
+  const unique = [...new Set(combined)]
+  const now = Date.now()
+  const fresh = unique.filter(k => (exhaustedYtKeys.get(k) || 0) <= now)
+  const cooled = unique.filter(k => (exhaustedYtKeys.get(k) || 0) > now)
+  return [...fresh, ...cooled]
+}
+
+async function fetchYouTubeWithPool<T>(urlWithoutKey: string, timeoutMs = 3000): Promise<T | null> {
+  const keys = getYouTubeKeyPool()
+  if (keys.length === 0) return null
+
+  const sep = urlWithoutKey.includes('?') ? '&' : '?'
+  for (const key of keys) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      const res = await fetch(`${urlWithoutKey}${sep}key=${encodeURIComponent(key)}`, {
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      })
+      if (res.status === 429 || res.status === 403) {
+        // Mark key exhausted for 15 min on this warm instance and immediately rotate to next key!
+        exhaustedYtKeys.set(key, Date.now() + 15 * 60 * 1000)
+        continue
+      }
+      if (!res.ok) continue
+      return (await res.json()) as T
+    } catch {
+      continue
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  return null
+}
+
+function getOptionalRedisConfig(): { url: string; token: string } | null {
+  const url = (process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || '').trim().replace(/\/+$/, '')
+  const token = (process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || '').trim()
+  return url && token ? { url, token } : null
+}
+
+async function optionalRedisGet<T>(key: string): Promise<T | null> {
+  const cfg = getOptionalRedisConfig()
+  if (!cfg) return null
+  try {
+    const res = await fetch(`${cfg.url}/get/${encodeURIComponent(key)}`, {
+      headers: { Authorization: `Bearer ${cfg.token}` },
+    })
+    if (!res.ok) return null
+    const data = (await res.json()) as { result?: string | null }
+    return typeof data.result === 'string' ? (JSON.parse(data.result) as T) : null
+  } catch {
+    return null
+  }
+}
+
+async function optionalRedisSetEx(key: string, value: unknown, ttlSec: number): Promise<void> {
+  const cfg = getOptionalRedisConfig()
+  if (!cfg) return
+  try {
+    await fetch(cfg.url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cfg.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(['SET', key, JSON.stringify(value), 'EX', ttlSec]),
+    })
+  } catch {
+    /* ignore optional cache errors */
+  }
+}
+
+function parseIsoSec(iso?: string): number {
+  if (!iso) return 0
+  const m = iso.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/)
+  return m ? Number(m[1] || 0) * 3600 + Number(m[2] || 0) * 60 + Number(m[3] || 0) : 0
+}
+
+const decodeHtmlEntities = (s: string) =>
+  s
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+
+/** Resolves a track to up to 3 duration-verified embeddable YouTube IDs using the rotating key pool + Redis cache. */
+async function resolveYouTubeTrackServer(artist: string, title: string, expectedDur: number): Promise<string[]> {
+  const cleanA = cleanArtist(artist)
+  const cleanT = sanitizeTitle(title) || title
+  const cacheKey = `sonic:yt:resolve:${norm(cleanA)}|${norm(cleanT)}`
+  const cached = await optionalRedisGet<string[]>(cacheKey)
+  if (Array.isArray(cached) && cached.length > 0) return cached
+
+  const q = `${cleanA} ${cleanT}`.trim()
+  if (!q) return []
+
+  const searchData = await fetchYouTubeWithPool<{
+    items?: Array<{ id?: { videoId?: string }; snippet?: { title?: string; liveBroadcastContent?: string } }>
+  }>(
+    `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&maxResults=5&q=${encodeURIComponent(q)}`,
+    3200,
+  )
+
+  const rawCandidates = (searchData?.items ?? [])
+    .filter(item => {
+      const vid = item.id?.videoId
+      const live = item.snippet?.liveBroadcastContent
+      const t = item.snippet?.title || ''
+      if (!vid || live === 'live' || live === 'upcoming') return false
+      if (LONG_VIDEO_SPAM_RE.test(t)) return false
+      return true
+    })
+    .map(item => item.id!.videoId!)
+
+  if (rawCandidates.length === 0) return []
+
+  const maxAllowedSec = expectedDur > 720 ? expectedDur + 180 : 720
+  const detData = await fetchYouTubeWithPool<{
+    items?: Array<{
+      id: string
+      contentDetails?: { duration?: string }
+      liveStreamingDetails?: { actualEndTime?: string }
+    }>
+  }>(
+    `https://www.googleapis.com/youtube/v3/videos?part=contentDetails,liveStreamingDetails&id=${encodeURIComponent(rawCandidates.join(','))}`,
+    2400,
+  )
+
+  let ids = rawCandidates
+  if (detData?.items?.length) {
+    const durMap = new Map<string, number>()
+    const liveSet = new Set<string>()
+    for (const v of detData.items) {
+      durMap.set(v.id, parseIsoSec(v.contentDetails?.duration))
+      if (v.liveStreamingDetails && !v.liveStreamingDetails.actualEndTime) liveSet.add(v.id)
+    }
+    const valid = rawCandidates.filter(id => {
+      if (liveSet.has(id)) return false
+      const d = durMap.get(id) ?? 0
+      return d >= 25 && d <= maxAllowedSec
+    })
+    ids =
+      valid.length > 0
+        ? expectedDur > 0
+          ? [...valid].sort((a, b) => Math.abs((durMap.get(a) ?? 0) - expectedDur) - Math.abs((durMap.get(b) ?? 0) - expectedDur))
+          : valid
+        : []
+  }
+
+  const finalIds = ids.slice(0, 3)
+  if (finalIds.length > 0) {
+    void optionalRedisSetEx(cacheKey, finalIds, 60 * 60 * 24 * 30) // 30 days
+  }
+  return finalIds
+}
+
+/** Searches YouTube full-track catalog via rotating key pool + Redis cache, filtering out livestreams & >15m loops. */
+async function searchYouTubeCatalogServer(query: string): Promise<BridgeTrack[] | null> {
+  const clean = query.trim()
+  if (!clean) return []
+  const cacheKey = `sonic:yt:search:${norm(clean)}`
+  const cached = await optionalRedisGet<BridgeTrack[]>(cacheKey)
+  if (Array.isArray(cached) && cached.length > 0) return cached
+
+  const searchData = await fetchYouTubeWithPool<{
+    items?: Array<{
+      id?: { videoId?: string }
+      snippet?: {
+        title?: string
+        channelTitle?: string
+        liveBroadcastContent?: string
+        thumbnails?: { high?: { url: string }; medium?: { url: string }; default?: { url: string } }
+      }
+    }>
+  }>(
+    `https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&videoCategoryId=10&maxResults=16&q=${encodeURIComponent(clean)}`,
+    3500,
+  )
+  if (!searchData) return null // signals pool exhausted -> client falls back to Deezer catalog
+
+  const items = (searchData.items ?? []).filter(
+    it => it.id?.videoId && it.snippet?.liveBroadcastContent !== 'live' && it.snippet?.liveBroadcastContent !== 'upcoming',
+  )
+  if (items.length === 0) return []
+
+  const ids = items.map(it => it.id!.videoId!)
+  const detData = await fetchYouTubeWithPool<{
+    items?: Array<{ id: string; contentDetails?: { duration?: string } }>
+  }>(
+    `https://www.googleapis.com/youtube/v3/videos?part=contentDetails&id=${encodeURIComponent(ids.join(','))}`,
+    2500,
+  )
+  const durMap = new Map<string, number>()
+  for (const v of detData?.items ?? []) {
+    durMap.set(v.id, parseIsoSec(v.contentDetails?.duration))
+  }
+
+  const tracks: BridgeTrack[] = []
+  for (const it of items) {
+    const vid = it.id!.videoId!
+    const rawT = decodeHtmlEntities(it.snippet?.title || 'Untitled')
+    const dur = durMap.get(vid) ?? 0
+    if (dur > 900) continue // skip >15min mixes / 60-hour streams
+    if (LONG_VIDEO_SPAM_RE.test(rawT) && dur === 0) continue
+
+    const ch = cleanArtist(decodeHtmlEntities(it.snippet?.channelTitle || 'YouTube Music')) || 'YouTube Music'
+    let artist = ch
+    let title = sanitizeTitle(rawT) || rawT
+    const sep = title.match(/\s[-–—]\s/)
+    if (sep && sep.index !== undefined && sep.index > 1 && sep.index < 42) {
+      const left = cleanArtist(title.slice(0, sep.index))
+      const right = sanitizeTitle(title.slice(sep.index + sep[0].length))
+      if (left && right) {
+        artist = left
+        title = right
+      }
+    }
+    const thumb = it.snippet?.thumbnails?.medium?.url || it.snippet?.thumbnails?.default?.url
+    const artwork = it.snippet?.thumbnails?.high?.url || thumb
+    tracks.push({
+      id: `yt-${vid}`,
+      youtubeId: vid,
+      title,
+      artist,
+      duration: dur,
+      hue: hashHue(`${vid}${artist}`),
+      version: detectVersion(title),
+      src: '',
+      thumb,
+      artwork,
+      downloadAllowed: false,
+      source: 'youtube',
+      sourceLabel: 'YouTube',
+    })
+  }
+
+  if (tracks.length > 0) {
+    void optionalRedisSetEx(cacheKey, tracks, 60 * 60 * 24) // 24 hours
+  }
+  return tracks
+}
 
 /**
  * Spotify-Style Community Playlist Co-Occurrence (Deezer Public API — 100% Free, Zero Quota):
@@ -325,13 +580,12 @@ async function fetchYouTubeCommunityPlaylists(
     skippedArtists: Set<string>
   },
 ): Promise<BridgeTrack[]> {
-  const ytKey = (process.env.YOUTUBE_API_KEY || process.env.VITE_YOUTUBE_API_KEY || '').trim()
-  if (!ytKey) return []
+  if (getYouTubeKeyPool().length === 0) return []
 
   const query = `${artist} ${title} playlist`.trim()
-  const searchRes = await fetchJson<{ items?: YTPlaylistSearchItem[] }>(
-    `https://www.googleapis.com/youtube/v3/search?part=snippet&type=playlist&maxResults=4&q=${encodeURIComponent(query)}&key=${encodeURIComponent(ytKey)}`,
-    { timeoutMs: 2200 },
+  const searchRes = await fetchYouTubeWithPool<{ items?: YTPlaylistSearchItem[] }>(
+    `https://www.googleapis.com/youtube/v3/search?part=snippet&type=playlist&maxResults=4&q=${encodeURIComponent(query)}`,
+    2200,
   )
 
   const playlistIds = (searchRes?.items ?? [])
@@ -343,9 +597,9 @@ async function fetchYouTubeCommunityPlaylists(
 
   const batches = await Promise.all(
     playlistIds.map(pid =>
-      fetchJson<{ items?: YTCommunityItem[] }>(
-        `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=25&playlistId=${encodeURIComponent(pid)}&key=${encodeURIComponent(ytKey)}`,
-        { timeoutMs: 2200 },
+      fetchYouTubeWithPool<{ items?: YTCommunityItem[] }>(
+        `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=25&playlistId=${encodeURIComponent(pid)}`,
+        2200,
       ),
     ),
   )
@@ -425,9 +679,9 @@ async function fetchYouTubeCommunityPlaylists(
   // Batch verify real durations (1 quota unit) to strictly reject >12min loops / 60-hour streams!
   const vidIds = preFiltered.map(t => t.youtubeId).filter((id): id is string => Boolean(id))
   if (vidIds.length === 0) return []
-  const durRes = await fetchJson<{ items?: Array<{ id: string; contentDetails?: { duration?: string } }> }>(
-    `https://www.googleapis.com/youtube/v3/videos?part=contentDetails&id=${encodeURIComponent(vidIds.join(','))}&key=${encodeURIComponent(ytKey)}`,
-    { timeoutMs: 2000 },
+  const durRes = await fetchYouTubeWithPool<{ items?: Array<{ id: string; contentDetails?: { duration?: string } }> }>(
+    `https://www.googleapis.com/youtube/v3/videos?part=contentDetails&id=${encodeURIComponent(vidIds.join(','))}`,
+    2000,
   )
   const durMap = new Map<string, number>()
   for (const v of durRes?.items ?? []) {
@@ -814,8 +1068,31 @@ export default async function handler(req: any, res: any) {
       : {}
   const q = (req.query || {}) as Record<string, unknown>
 
-  // Lightweight Deezer catalog search/featured mode (replaces legacy iTunes completely)
+  // Lightweight modes: YouTube rotating-pool resolve/search + Deezer catalog fallback
   const mode = String(q.mode ?? body.mode ?? '').trim().toLowerCase()
+  if (mode === 'yt-resolve') {
+    const artist = String(q.artist ?? body.artist ?? '').trim()
+    const title = String(q.title ?? body.title ?? '').trim()
+    const duration = Number(q.duration ?? body.duration ?? 0) || 0
+    const ids = await resolveYouTubeTrackServer(artist, title, duration)
+    res.setHeader(
+      'Cache-Control',
+      ids.length > 0 ? 'public, s-maxage=86400, stale-while-revalidate=604800' : 'no-store',
+    )
+    return res.status(200).json({ ids })
+  }
+
+  if (mode === 'yt-search') {
+    const query = String(q.q ?? body.q ?? '').trim()
+    const tracks = await searchYouTubeCatalogServer(query)
+    if (tracks === null) {
+      res.setHeader('Cache-Control', 'no-store')
+      return res.status(429).json({ tracks: [], quotaExhausted: true })
+    }
+    res.setHeader('Cache-Control', 'public, s-maxage=3600, stale-while-revalidate=86400')
+    return res.status(200).json({ tracks })
+  }
+
   if (mode === 'search' || mode === 'featured') {
     const query =
       mode === 'featured'

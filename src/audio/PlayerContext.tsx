@@ -520,14 +520,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     [playbackMode, playHtmlAudio, startYouTubeVideo],
   )
 
-  // Lazy-resolve YouTube ID for ONLY 1 immediate next track (saves YouTube Data API quota!)
+  // Lazy-resolve YouTube ID for ONLY 1 immediate next track after 20s of genuine listening (saves 5x YouTube API quota!)
   const nextTrack = getImmediateNextTrack(qState)
   const nextTrackId = nextTrack?.id
   const nextTrackHasYt = Boolean(nextTrack?.youtubeId)
   const nextTrackIsLocal = Boolean(nextTrack?.isFullStream)
   useEffect(() => {
-    if (!nextTrack || nextTrackHasYt || nextTrackIsLocal) return
-    if (playbackMode !== 'auto' || !getYouTubeApiKey()) return
+    if (!nextTrack || nextTrackHasYt || nextTrackIsLocal || !playing) return
+    if (playbackMode !== 'auto') return
     const ac = new AbortController()
     const timer = window.setTimeout(() => {
       resolveYouTubeIds(nextTrack, ac.signal)
@@ -536,13 +536,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           setQState(prev => patchTrackYouTubeId(prev, nextTrack.id, ids[0]))
         })
         .catch(() => { /* ignore background prefetch error */ })
-    }, 900)
+    }, 20_000)
     return () => {
       window.clearTimeout(timer)
       ac.abort()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nextTrackId, nextTrackHasYt, nextTrackIsLocal, playbackMode])
+  }, [nextTrackId, nextTrackHasYt, nextTrackIsLocal, playbackMode, playing])
 
   // Auto-prefetch radio/bridge when remaining tracks <= 2 and Autoplay is ON
   const remainingCount = getRemainingCount(qState)

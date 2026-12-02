@@ -140,7 +140,7 @@ export default function App() {
     const t = setTimeout(() => {
       setQ(input)
       if (input.trim()) setView('search')
-    }, 650)
+    }, 1300)
     return () => clearTimeout(t)
   }, [input])
 
