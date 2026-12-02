@@ -2683,6 +2683,10 @@ html[data-surface='dark'][data-glass='on'] :is(.settings-sheet, .picker) {
   background: var(--surface-2);
   color: var(--ink-3);
 }
+.qd__badge[data-vibe='true'] {
+  background: rgba(250, 35, 59, 0.14);
+  color: var(--accent);
+}
 .qd__dur {
   flex-shrink: 0;
   font-size: 0.7rem;

@@ -5,12 +5,15 @@ import { fmt, thumbOf } from '../lib'
 import type { Track } from '../types'
 import { Eq } from './PlayerBar'
 
-function sourceBadge(t: Track): string {
-  if (t.sourceLabel) return t.sourceLabel
-  if (t.isFullStream) return 'Local'
-  if (t.youtubeId) return 'YouTube'
-  if (t.id.startsWith('dz-') || t.id.startsWith('lb-')) return 'Radio'
-  return 'iTunes'
+function sourceBadge(t: Track): { label: string; isVibe: boolean } {
+  if (t.source === 'ai' || t.sourceLabel === 'Sonic Vibe') {
+    return { label: 'Sonic Vibe', isVibe: true }
+  }
+  if (t.sourceLabel) return { label: t.sourceLabel, isVibe: false }
+  if (t.isFullStream) return { label: 'Local', isVibe: false }
+  if (t.youtubeId) return { label: 'YouTube', isVibe: false }
+  if (t.id.startsWith('dz-') || t.id.startsWith('lb-')) return { label: 'Radio', isVibe: false }
+  return { label: 'iTunes', isVibe: false }
 }
 
 interface QueueItemProps {
@@ -24,6 +27,7 @@ interface QueueItemProps {
 }
 
 function QueueItem({ track, index, total, onPlay, onMoveUp, onMoveDown, onRemove }: QueueItemProps) {
+  const badge = sourceBadge(track)
   return (
     <div className="qd__row">
       <button type="button" className="qd__track" onClick={onPlay} aria-label={`Play ${track.title}`}>
@@ -34,7 +38,7 @@ function QueueItem({ track, index, total, onPlay, onMoveUp, onMoveDown, onRemove
           <span className="qd__title">{track.title}</span>
           <span className="qd__sub">
             <span>{track.artist}</span>
-            <span className="qd__badge mono">{sourceBadge(track)}</span>
+            <span className="qd__badge mono" data-vibe={badge.isVibe || undefined}>{badge.label}</span>
           </span>
         </span>
         <span className="qd__dur mono">{track.duration > 0 ? fmt(track.duration) : '—'}</span>
@@ -138,7 +142,7 @@ export default function QueueDrawer({ open, onClose }: { open: boolean; onClose:
                   </span>
                   <span className="qd__sub">
                     <span>{cur.artist}</span>
-                    <span className="qd__badge mono">{sourceBadge(cur)}</span>
+                    <span className="qd__badge mono" data-vibe={sourceBadge(cur).isVibe || undefined}>{sourceBadge(cur).label}</span>
                   </span>
                 </div>
                 <span className="qd__dur mono">{cur.duration > 0 ? fmt(cur.duration) : '—'}</span>

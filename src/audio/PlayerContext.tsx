@@ -25,6 +25,7 @@ import {
   moveUpNextItem,
   patchTrackYouTubeId,
   playTrackInQueue,
+  recordListenedTrack,
   recordSkipSignal,
   removeFromAnyQueue,
   removeFromPriority,
@@ -125,6 +126,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const radioAbortRef = useRef<AbortController | null>(null)
   const radioInFlightRef = useRef(false)
   const consecutiveErrorsRef = useRef(0)
+  const markedListenedIdRef = useRef<string | null>(null)
 
   const ytHostRef = useRef<HTMLDivElement>(null)
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null)
@@ -325,13 +327,18 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         const exclude = replaceUpcoming
           ? [seed, ...snapshot.priorityQueue, ...snapshot.history.slice(-10)]
           : [seed, ...snapshot.priorityQueue, ...snapshot.upNextQueue, ...snapshot.history.slice(-10)]
-        const skippedArtists = snapshot.skippedSignals.map(s => s.artist)
+        const skippedTracks = snapshot.skippedSignals.map(s => ({ title: s.title, artist: s.artist }))
+        const recentHistory = snapshot.listenedHistory
+          .filter(t => t.id !== seed.id)
+          .slice(-5)
+          .map(t => ({ title: t.title, artist: t.artist }))
 
         const { tracks: fresh, reason } = await fetchRadioTracks(
           seed,
           vibe,
           exclude,
-          skippedArtists,
+          skippedTracks,
+          recentHistory,
           ac.signal,
         )
         if (ac.signal.aborted) return
@@ -442,6 +449,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       if (dir === 1) {
         const { state: nextState, next, needsRefill } = stepNextTrack(snap, auto)
         if (next) {
+          qStateRef.current = nextState
           setQState(nextState)
           loadAudioForTrack(next)
         } else if (needsRefill) {
@@ -452,6 +460,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       } else {
         const { state: prevState, prev } = stepPrevTrack(snap)
         if (prev) {
+          qStateRef.current = prevState
           setQState(prevState)
           loadAudioForTrack(prev)
         }
@@ -679,6 +688,17 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     })
   }, [playing, currentTrack])
 
+  // Record a track into listenedHistory once genuinely heard >= 15s (zero re-render on ticks!)
+  useEffect(() => {
+    return timeStore.subscribe(({ time }) => {
+      const cur = qStateRef.current.current
+      if (!cur || time < 15) return
+      if (markedListenedIdRef.current === cur.id) return
+      markedListenedIdRef.current = cur.id
+      setQState(prev => recordListenedTrack(prev, cur))
+    })
+  }, [])
+
   // Subscribe MediaSession positionState directly to timeStore (no React re-render!)
   useEffect(() => {
     if (!('mediaSession' in navigator)) return
@@ -759,15 +779,22 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         else audioEl.pause()
       },
       next: () => {
-        // Record <15s manual skip as skippedSignal to filter future radio recommendations
+        // Record <15s manual skip as skippedSignal; if >= 2 skips in session, trigger silent Vibe Rescue!
         const cur = qStateRef.current.current
         const elapsed = timeStore.getTime()
         const dur = timeStore.getDuration()
+        let shouldRescue = false
         if (cur && elapsed > 0.5 && elapsed < 15 && (dur > 45 || dur === 0)) {
-          setQState(prev => recordSkipSignal(prev, cur))
+          const updated = recordSkipSignal(qStateRef.current, cur)
+          qStateRef.current = updated
+          setQState(updated)
+          shouldRescue = updated.skippedSignals.length >= 2 && updated.autoplay
         }
         consecutiveErrorsRef.current = 0
         step(1, false)
+        if (shouldRescue && qStateRef.current.current && !qStateRef.current.current.isFullStream) {
+          void fillRadioQueue(qStateRef.current.current, radioVibeRef.current, true)
+        }
       },
       prev: () => {
         if (timeStore.getTime() > 3) {

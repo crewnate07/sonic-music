@@ -11,6 +11,8 @@ export interface SkippedSignal {
 export interface QueueState {
   current: Track | null
   history: Track[]
+  /** Tracks genuinely listened to (>= 15s or completed) in this session, never skipped quickly. */
+  listenedHistory: Track[]
   /** Manual queue: Play Next prepends to index 0; Add to Queue appends to the end. */
   priorityQueue: Track[]
   /** Context / album / playlist / radio queue. */
@@ -60,6 +62,7 @@ export function createInitialQueueState(): QueueState {
   const fallback: QueueState = {
     current: null,
     history: [],
+    listenedHistory: [],
     priorityQueue: [],
     upNextQueue: [],
     originalUpNext: [],
@@ -80,10 +83,14 @@ export function createInitialQueueState(): QueueState {
       ? parsed.originalUpNext.filter(isPersistable)
       : upNextQueue
     const history = Array.isArray(parsed.history) ? parsed.history.filter(isPersistable).slice(-MAX_HISTORY) : []
+    const listenedHistory = Array.isArray(parsed.listenedHistory)
+      ? parsed.listenedHistory.filter(isPersistable).slice(-10)
+      : []
     const repeat: Repeat = parsed.repeat === 'all' || parsed.repeat === 'one' ? parsed.repeat : 'off'
     return {
       current,
       history,
+      listenedHistory,
       priorityQueue,
       upNextQueue,
       originalUpNext,
@@ -102,6 +109,7 @@ export function savePersistedQueue(state: QueueState): void {
     const payload = {
       current: isPersistable(state.current) ? state.current : null,
       history: state.history.filter(isPersistable).slice(-20),
+      listenedHistory: state.listenedHistory.filter(isPersistable).slice(-10),
       priorityQueue: state.priorityQueue.filter(isPersistable).slice(0, 50),
       upNextQueue: state.upNextQueue.filter(isPersistable).slice(0, 80),
       originalUpNext: state.originalUpNext.filter(isPersistable).slice(0, 80),
@@ -385,12 +393,28 @@ export function recordSkipSignal(state: QueueState, track: Track): QueueState {
   const exists = state.skippedSignals.some(
     s => s.artist.toLowerCase() === track.artist.toLowerCase() && s.title.toLowerCase() === track.title.toLowerCase(),
   )
-  if (exists) return state
+  const cleanedListened = state.listenedHistory.filter(t => t.id !== track.id)
+  if (exists) return { ...state, listenedHistory: cleanedListened }
   return {
     ...state,
+    listenedHistory: cleanedListened,
     skippedSignals: [...state.skippedSignals, { artist: track.artist, title: track.title, ts: Date.now() }].slice(
       -MAX_SKIPPED,
     ),
+  }
+}
+
+/** Records a track that was genuinely listened to (>= 15s or completed) for session vibe context. */
+export function recordListenedTrack(state: QueueState, track: Track): QueueState {
+  if (!track.id || !track.title) return state
+  const isSkipped = state.skippedSignals.some(
+    s => s.artist.toLowerCase() === track.artist.toLowerCase() && s.title.toLowerCase() === track.title.toLowerCase(),
+  )
+  if (isSkipped) return state
+  const filtered = state.listenedHistory.filter(t => t.id !== track.id)
+  return {
+    ...state,
+    listenedHistory: [...filtered, track].slice(-10),
   }
 }
 

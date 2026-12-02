@@ -1,10 +1,16 @@
 import type { Track } from '../types'
 import { normArtist, normTitle } from './tasteEngine'
 
+export interface TrackRef {
+  title: string
+  artist: string
+}
+
 export interface BridgeResult {
   tracks: Track[]
   reason: string
   provider: string
+  aiUsed?: boolean
 }
 
 interface CacheEntry {
@@ -12,7 +18,7 @@ interface CacheEntry {
   data: BridgeResult
 }
 
-const CACHE_KEY = 'sonic:bridge:v1'
+const CACHE_KEY = 'sonic:bridge:v2'
 const CACHE_TTL_MS = 12 * 60 * 60 * 1000 // 12 hours
 const MAX_CACHE_ENTRIES = 30
 
@@ -45,44 +51,58 @@ export interface BridgeParams {
   youtubeId?: string
   vibe: string
   excludeKeys?: string[]
-  skippedTracks?: string[]
+  skippedTracks?: TrackRef[]
+  /** 3-5 most recent tracks genuinely listened to (>= 15s), excluding fast skips. */
+  recentHistory?: TrackRef[]
   signal?: AbortSignal
 }
 
 /**
  * Client for `/api/yt-bridge` with 12-hour localStorage cache and AbortSignal.
- * Returns metadata-only tracks; YouTube IDs are resolved lazily 1 track at a time in PlayerContext.
+ * Bypasses local cache whenever `skippedTracks` has signals so Vibe Rescue can course-correct immediately.
  */
 export async function fetchQueueBridge(params: BridgeParams): Promise<BridgeResult | null> {
+  const skippedList = params.skippedTracks ?? []
+  const recentList = (params.recentHistory ?? []).slice(-5)
+  const hasSkipSignals = skippedList.length > 0
+
   const cacheKey = `${normArtist(params.artist)}|${normTitle(params.title)}|${params.vibe}`
-  const skippedSet = new Set((params.skippedTracks ?? []).map(normArtist).filter(Boolean))
+  const skippedArtistSet = new Set(skippedList.map(s => normArtist(s.artist)).filter(Boolean))
   const excludeSet = new Set((params.excludeKeys ?? []).map(normTitle).filter(Boolean))
 
-  // 1. Check 12-hour localStorage cache first
+  // 1. Check 12-hour localStorage cache (BYPASS whenever skippedTracks exist so Vibe Rescue runs fresh!)
   const cache = readCache()
-  const hit = cache[cacheKey]
-  if (hit && Date.now() - hit.ts < CACHE_TTL_MS && hit.data.tracks.length > 0) {
-    const filtered = hit.data.tracks.filter(
-      t => !skippedSet.has(normArtist(t.artist)) && !excludeSet.has(normTitle(t.title)),
-    )
-    if (filtered.length >= 4) {
-      return { ...hit.data, tracks: filtered }
+  if (!hasSkipSignals) {
+    const hit = cache[cacheKey]
+    if (hit && Date.now() - hit.ts < CACHE_TTL_MS && hit.data.tracks.length > 0) {
+      const filtered = hit.data.tracks.filter(
+        t => !skippedArtistSet.has(normArtist(t.artist)) && !excludeSet.has(normTitle(t.title)),
+      )
+      if (filtered.length >= 4) {
+        return { ...hit.data, tracks: filtered }
+      }
     }
   }
 
-  // 2. Query Vercel Serverless `/api/yt-bridge`
+  // 2. Query Vercel Serverless `/api/yt-bridge` via POST JSON (preserves rich recentHistory & skippedTracks)
   try {
-    const qs = new URLSearchParams({
-      artist: params.artist,
+    const body = {
       title: params.title,
+      artist: params.artist,
+      durationSec: params.durationSec && params.durationSec > 0 ? Math.round(params.durationSec) : undefined,
+      youtubeId: params.youtubeId || undefined,
       vibe: params.vibe,
-    })
-    if (params.durationSec && params.durationSec > 0) qs.set('durationSec', String(Math.round(params.durationSec)))
-    if (params.youtubeId) qs.set('youtubeId', params.youtubeId)
-    if (params.excludeKeys?.length) qs.set('excludeKeys', params.excludeKeys.slice(0, 20).join(','))
-    if (params.skippedTracks?.length) qs.set('skippedTracks', params.skippedTracks.slice(-8).join(','))
+      excludeKeys: (params.excludeKeys ?? []).slice(0, 25),
+      skippedTracks: skippedList.slice(-8),
+      recentHistory: recentList,
+    }
 
-    const res = await fetch(`/api/yt-bridge?${qs.toString()}`, { signal: params.signal })
+    const res = await fetch('/api/yt-bridge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: params.signal,
+    })
     if (!res.ok) return null
     const ct = res.headers.get('content-type') || ''
     if (!ct.includes('application/json')) return null
@@ -94,10 +114,14 @@ export async function fetchQueueBridge(params: BridgeParams): Promise<BridgeResu
       tracks: data.tracks,
       reason: data.reason || `Bridge · ${params.artist}`,
       provider: data.provider || 'bridge',
+      aiUsed: Boolean(data.aiUsed),
     }
 
-    cache[cacheKey] = { ts: Date.now(), data: result }
-    writeCache(cache)
+    // Only cache non-rescue baseline results so session corrections stay fresh
+    if (!hasSkipSignals) {
+      cache[cacheKey] = { ts: Date.now(), data: result }
+      writeCache(cache)
+    }
     return result
   } catch {
     return null

@@ -1,5 +1,5 @@
 import { provider } from './itunesProvider'
-import { fetchQueueBridge } from './queueBridge'
+import { fetchQueueBridge, type TrackRef } from './queueBridge'
 import {
   diversifyTracks,
   extractArtistAndTitle,
@@ -47,7 +47,8 @@ export async function fetchRadioTracks(
   seed: Track,
   vibe: RadioVibe,
   excludeTracks: readonly Track[],
-  skippedArtists: readonly string[] = [],
+  skippedTracks: readonly TrackRef[] = [],
+  recentHistory: readonly TrackRef[] = [],
   signal?: AbortSignal,
 ): Promise<RadioResult> {
   const { artist: seedArtist, title: seedTitle } = extractArtistAndTitle(seed)
@@ -71,7 +72,11 @@ export async function fetchRadioTracks(
       }
       return true
     })
-    return diversifyTracks(shuffleArr(clean), {
+    // Keep Sonic Vibe (AI-curated) tracks prioritized at the top while diversifying the rest
+    const aiTracks = clean.filter(t => t.source === 'ai')
+    const regularTracks = clean.filter(t => t.source !== 'ai')
+    const ordered = [...aiTracks, ...shuffleArr(regularTracks)]
+    return diversifyTracks(ordered, {
       maxPerArtist,
       limit: 14,
       excludeIds,
@@ -79,7 +84,7 @@ export async function fetchRadioTracks(
     })
   }
 
-  // 1. Primary: Cross-Platform Queue Bridge (`/api/yt-bridge`) with 12h client cache
+  // 1. Primary: Cross-Platform Queue Bridge (`/api/yt-bridge`) with invisible AI curator + 12h cache
   const bridge = await fetchQueueBridge({
     artist: seedArtist,
     title: seedTitle,
@@ -87,13 +92,14 @@ export async function fetchRadioTracks(
     youtubeId: seed.youtubeId,
     vibe,
     excludeKeys: [...excludeTitles],
-    skippedTracks: [...skippedArtists],
+    skippedTracks: [...skippedTracks],
+    recentHistory: [...recentHistory],
     signal,
   })
   if (signal?.aborted) return { tracks: [], reason: '' }
   if (bridge && bridge.tracks.length > 0) {
     const picked = filterAndDiversify(bridge.tracks, vibe === 'artist' ? 8 : 2)
-    if (picked.length >= 4) {
+    if (picked.length >= 3) {
       return { tracks: picked, reason: bridge.reason }
     }
   }
