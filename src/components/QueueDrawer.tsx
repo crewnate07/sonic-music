@@ -13,7 +13,7 @@ function sourceBadge(t: Track): { label: string; isVibe: boolean } {
   if (t.isFullStream) return { label: 'Local', isVibe: false }
   if (t.youtubeId) return { label: 'YouTube', isVibe: false }
   if (t.id.startsWith('dz-') || t.id.startsWith('lb-')) return { label: 'Radio', isVibe: false }
-  return { label: 'iTunes', isVibe: false }
+  return { label: 'Catalog', isVibe: false }
 }
 
 interface QueueItemProps {

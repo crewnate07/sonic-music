@@ -187,7 +187,7 @@ export default function NowPlaying({ close }: { close: () => void }) {
             ? 'YouTube Official · Full Track'
             : p.activeSource === 'full-audio'
               ? 'Local Audio · Full Quality'
-              : 'iTunes · 30s Preview'}
+              : 'Audio Preview · Ready'}
         </div>
         <div ref={tabs.ref} className="np__tabs lg-pill lg-live" role="tablist" aria-label="Side panel">
           {tabs.style && <span className="nav-lens" data-moving={tabs.moving || undefined} style={tabs.style} aria-hidden="true" />}

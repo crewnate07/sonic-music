@@ -1,5 +1,5 @@
 export type Version = 'original' | 'remix' | 'sped-up' | 'slowed' | 'live' | 'instrumental'
-export type TrackSource = 'itunes' | 'youtube' | 'radio' | 'local' | 'bridge' | 'ai'
+export type TrackSource = 'youtube' | 'radio' | 'local' | 'bridge' | 'ai'
 
 export interface Track {
   id: string

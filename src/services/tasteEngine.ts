@@ -1,4 +1,4 @@
-import { provider } from './itunesProvider'
+import { provider } from './catalogProvider'
 import type { Track } from '../types'
 
 /**

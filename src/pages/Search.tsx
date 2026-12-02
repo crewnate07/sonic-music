@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowUpDown, Search as SearchIcon, SearchX, X } from 'lucide-react'
 import { searchYouTubeCatalog } from '../services/youtubeEngine'
-import { provider as itunesProvider } from '../services/itunesProvider'
+import { catalogProvider } from '../services/catalogProvider'
 import type { Track, Version } from '../types'
 import TrackRow from '../components/TrackRow'
 import { useLens } from '../hooks/useLens'
@@ -26,7 +26,7 @@ interface Props {
 
 export default function Search({ q, input, onInputChange, onSubmitNow }: Props) {
   const [res, setRes] = useState<Track[]>()
-  const [sourceUsed, setSourceUsed] = useState<'youtube' | 'itunes'>('youtube')
+  const [sourceUsed, setSourceUsed] = useState<'youtube' | 'catalog'>('youtube')
   const [err, setErr] = useState(false)
   const [filter, setFilter] = useState<'all' | Version>('all')
   const [sort, setSort] = useState<'relevance' | 'title' | 'duration'>('relevance')
@@ -44,7 +44,7 @@ export default function Search({ q, input, onInputChange, onSubmitNow }: Props) 
     setErr(false)
 
     // Primary: YouTube Music official catalog (full tracks + real durations + 24h localStorage cache)
-    // Seamless fallback to iTunes catalog if YouTube daily quota is reached or no key is configured.
+    // Fallback: Deezer catalog metadata (lazy-resolved to YouTube full playback on play).
     searchYouTubeCatalog(clean, ac.signal)
       .then(tracks => {
         if (ac.signal.aborted) return
@@ -54,9 +54,9 @@ export default function Search({ q, input, onInputChange, onSubmitNow }: Props) 
       .catch(async e => {
         if (e?.name === 'AbortError' || ac.signal.aborted) return
         try {
-          const fallback = await itunesProvider.search(clean, ac.signal)
+          const fallback = await catalogProvider.search(clean, ac.signal)
           if (ac.signal.aborted) return
-          setSourceUsed('itunes')
+          setSourceUsed('catalog')
           setRes(fallback)
         } catch (err2) {
           if ((err2 as Error)?.name !== 'AbortError' && !ac.signal.aborted) setErr(true)
@@ -76,7 +76,7 @@ export default function Search({ q, input, onInputChange, onSubmitNow }: Props) 
   return (
     <div className="search-head">
       <div className="page-kicker mono">
-        {sourceUsed === 'youtube' ? 'YouTube Music · Full Track Catalog' : 'Catalog Fallback · iTunes'}
+        {sourceUsed === 'youtube' ? 'YouTube Music · Full Track Catalog' : 'Sonic Catalog · Full YouTube Bridge'}
       </div>
       <h1 className="page-title">
         Search <span className="serif">YouTube Music.</span>

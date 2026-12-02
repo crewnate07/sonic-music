@@ -32,16 +32,6 @@ interface DeezerList<T> {
   data?: T[]
 }
 
-interface ITunesItem {
-  trackId: number
-  trackName: string
-  artistName: string
-  collectionName?: string
-  trackTimeMillis?: number
-  artworkUrl100?: string
-  previewUrl?: string
-}
-
 interface ListenBrainzSimilarRecording {
   recording_name?: string
   artist_name?: string
@@ -414,36 +404,7 @@ async function enrichAISuggestions(
         return { matched: true, track: toBridgeTrack(bestDz, 'ai', 'Sonic Vibe') }
       }
 
-      // 2. Fallback to iTunes Search for artwork & duration
-      const it = await fetchJson<{ results?: ITunesItem[] }>(
-        `https://itunes.apple.com/search?media=music&entity=song&limit=1&term=${encodeURIComponent(q)}`,
-        { timeoutMs: 1800 },
-      )
-      const bestIt = it?.results?.[0]
-      if (bestIt) {
-        const title = sanitizeTitle(bestIt.trackName) || bestIt.trackName
-        const artist = bestIt.artistName || item.artist
-        return {
-          matched: true,
-          track: {
-            id: `ai-it-${bestIt.trackId}`,
-            title,
-            artist,
-            album: bestIt.collectionName || undefined,
-            duration: Math.round((bestIt.trackTimeMillis || 0) / 1000),
-            hue: hashHue(`${bestIt.trackId}${artist}`),
-            version: detectVersion(title),
-            src: bestIt.previewUrl || '',
-            thumb: bestIt.artworkUrl100 || undefined,
-            artwork: bestIt.artworkUrl100 ? bestIt.artworkUrl100.replace('100x100', '600x600') : undefined,
-            downloadAllowed: false as const,
-            source: 'ai' as const,
-            sourceLabel: 'Sonic Vibe',
-          },
-        }
-      }
-
-      // 3. Unmatched ultra-underground (YouTube/SoundCloud exclusive) — keep metadata for lazy YouTube resolve
+      // 2. Unmatched ultra-underground (YouTube/SoundCloud exclusive) — keep metadata for lazy YouTube resolve
       const slug = norm(`${item.artist}-${item.title}`).slice(0, 28) || String(Date.now())
       return {
         matched: false,
@@ -587,6 +548,27 @@ export default async function handler(req: any, res: any) {
       ? (req.body as Record<string, unknown>)
       : {}
   const q = (req.query || {}) as Record<string, unknown>
+
+  // Lightweight Deezer catalog search/featured mode (replaces legacy iTunes completely)
+  const mode = String(q.mode ?? body.mode ?? '').trim().toLowerCase()
+  if (mode === 'search' || mode === 'featured') {
+    const query =
+      mode === 'featured'
+        ? ['Daft Punk', 'Tame Impala', 'Nils Frahm', 'Frank Ocean'][Math.floor(Math.random() * 4)]
+        : String(q.q ?? body.q ?? '').trim()
+    if (!query) {
+      return res.status(200).json({ tracks: [] })
+    }
+    const limit = Math.min(40, Math.max(1, Number(q.limit ?? 24) || 24))
+    const dz = await fetchJson<DeezerList<DeezerTrack>>(
+      `https://api.deezer.com/search/track?q=${encodeURIComponent(query)}&limit=${limit}`,
+      { timeoutMs: 4000 },
+    )
+    res.setHeader('Cache-Control', 'public, s-maxage=1800, stale-while-revalidate=86400')
+    return res.status(200).json({
+      tracks: (dz?.data ?? []).map(t => toBridgeTrack(t, 'bridge', 'Catalog')),
+    })
+  }
 
   const rawArtist = String(body.artist ?? q.artist ?? '').trim()
   const rawTitle = String(body.title ?? q.title ?? '').trim()
