@@ -642,17 +642,27 @@ async function enrichAISuggestions(
   const settled = await Promise.allSettled(
     filtered.slice(0, 8).map(async item => {
       const q = `${item.artist} ${item.title}`
-      // 1. Try Deezer first (fast, reliable artwork + preview)
+      const targetArtist = norm(item.artist)
+      const targetTitle = norm(item.title)
+      // 1. Try Deezer first and VERIFY artist/title match so wrong-artist tracks (e.g. lullaby mismatches) never sneak in
       const dz = await fetchJson<DeezerList<DeezerTrack>>(
-        `https://api.deezer.com/search/track?q=${encodeURIComponent(q)}&limit=1`,
+        `https://api.deezer.com/search/track?q=${encodeURIComponent(q)}&limit=3`,
         { timeoutMs: 2000 },
       )
-      const bestDz = dz?.data?.[0]
+      const bestDz = (dz?.data ?? []).find(d => {
+        const dArtist = norm(d.artist?.name || '')
+        const dTitle = norm(d.title || '')
+        const artistMatch =
+          dArtist && targetArtist && (dArtist.includes(targetArtist) || targetArtist.includes(dArtist))
+        const titleMatch =
+          dTitle && targetTitle && (dTitle.includes(targetTitle) || targetTitle.includes(dTitle))
+        return Boolean(artistMatch && titleMatch)
+      })
       if (bestDz) {
         return { matched: true, track: toBridgeTrack(bestDz, 'ai', 'Sonic Vibe') }
       }
 
-      // 2. Unmatched ultra-underground (YouTube/SoundCloud exclusive) — keep metadata for lazy YouTube resolve
+      // 2. Unmatched ultra-underground (YouTube/SoundCloud exclusive) — keep up to 2 for lazy YouTube resolve
       const slug = norm(`${item.artist}-${item.title}`).slice(0, 28) || String(Date.now())
       return {
         matched: false,
@@ -677,7 +687,7 @@ async function enrichAISuggestions(
   for (const r of settled) {
     if (r.status !== 'fulfilled' || !r.value) continue
     if (r.value.matched) matchedTracks.push(r.value.track)
-    else if (undergroundTracks.length < 4) undergroundTracks.push(r.value.track)
+    else if (undergroundTracks.length < 2) undergroundTracks.push(r.value.track)
   }
 
   return [...matchedTracks, ...undergroundTracks]
@@ -1088,13 +1098,25 @@ export default async function handler(req: any, res: any) {
   }
 
   const aiTracks = aiResult?.tracks ?? []
-  const maxInterleave = Math.max(communityTracks.length, aiTracks.length)
-  for (let i = 0; i < maxInterleave; i++) {
-    // When Vibe Rescue is active, lead with AI retune first; otherwise lead with human Community Co-Occurrence!
-    if (isVibeRescue) {
+  if (isVibeRescue) {
+    // Vibe Rescue: AI leads to immediately pivot away from skipped tracks
+    const maxLen = Math.max(aiTracks.length, communityTracks.length)
+    for (let i = 0; i < maxLen; i++) {
       if (aiTracks[i]) pushUnique(aiTracks[i])
       if (communityTracks[i]) pushUnique(communityTracks[i])
-    } else {
+    }
+  } else if (communityTracks.length >= 6) {
+    // Strong human Community Co-Occurrence: lead with 6 real community tracks, then weave verified AI & more community
+    for (const t of communityTracks.slice(0, 6)) pushUnique(t)
+    const restComm = communityTracks.slice(6)
+    const maxLen = Math.max(restComm.length, aiTracks.length)
+    for (let i = 0; i < maxLen; i++) {
+      if (aiTracks[i]) pushUnique(aiTracks[i])
+      if (restComm[i]) pushUnique(restComm[i])
+    }
+  } else {
+    const maxLen = Math.max(communityTracks.length, aiTracks.length)
+    for (let i = 0; i < maxLen; i++) {
       if (communityTracks[i]) pushUnique(communityTracks[i])
       if (aiTracks[i]) pushUnique(aiTracks[i])
     }
