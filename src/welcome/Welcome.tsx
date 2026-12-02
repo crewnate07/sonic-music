@@ -3,6 +3,7 @@ import { ArrowRight, ArrowUpRight, Loader2, Moon, Pause, Play, Sun } from 'lucid
 import { useTheme } from '../theme/ThemeContext'
 import { useReducedMotion } from '../hooks/useReducedMotion'
 import { usePlayer } from '../audio/PlayerContext'
+import { useTime } from '../audio/TimeContext'
 import { provider } from '../services/itunesProvider'
 import { coverArt, fmt } from '../lib'
 import type { Track } from '../types'
@@ -193,7 +194,8 @@ export default function Welcome({ onEnter, onDone }: { onEnter: () => void; onDo
     }
   }
 
-  const progressPct = player.duration > 0 ? Math.min(100, (player.time / player.duration) * 100) : 0
+  const { time, duration } = useTime()
+  const progressPct = duration > 0 ? Math.min(100, (time / duration) * 100) : 0
 
   return (
     <div
@@ -492,17 +494,17 @@ export default function Welcome({ onEnter, onDone }: { onEnter: () => void; onDo
                     onChange={e => {
                       const v = Number(e.target.value)
                       setScrubValue(v)
-                      if (player.duration > 0) {
-                        player.seek((v / 100) * player.duration)
+                      if (duration > 0) {
+                        player.seek((v / 100) * duration)
                       }
                     }}
                     className="lab-scrubber-input"
                   />
                 </div>
                 <div className="lab-scrubber-labels font-mono-tech">
-                  <span>{player.duration > 0 ? fmt(player.time) : '0:00'}</span>
+                  <span>{duration > 0 ? fmt(time) : '0:00'}</span>
                   <span>Hold &amp; drag to morph thumb into clear glass</span>
-                  <span>{player.duration > 0 ? fmt(player.duration) : '0:30'}</span>
+                  <span>{duration > 0 ? fmt(duration) : '0:30'}</span>
                 </div>
               </div>
             </div>

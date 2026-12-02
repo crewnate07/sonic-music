@@ -1,16 +1,16 @@
 import { useState } from 'react'
-import { Heart, ListPlus, ListStart, Pause, Play, Radio, Trash2 } from 'lucide-react'
+import { Heart, ListEnd, ListPlus, ListStart, Pause, Play, Radio, Trash2 } from 'lucide-react'
 import type { Track } from '../types'
 import { usePlayer } from '../audio/PlayerContext'
 import { useLibrary } from '../state/LibraryContext'
-import { artOf, coverArt, fmt, grad } from '../lib'
+import { coverArt, fmt, grad, thumbOf } from '../lib'
 import { Eq } from './PlayerBar'
 import { PlaylistPickerModal } from './PlaylistPickerModal'
 
 export function Cover({ hue, title, className = '', artwork }: { hue: number; title?: string; className?: string; artwork?: string }) {
   return artwork
-    ? <img src={artwork} alt="" aria-hidden draggable={false} className={`shrink-0 select-none rounded-lg object-cover ${className}`} />
-    : <img src={coverArt(hue, title)} alt="" aria-hidden draggable={false} className={`shrink-0 select-none rounded-lg object-cover ${className}`} style={{ background: grad(hue) }} />
+    ? <img src={artwork} alt="" aria-hidden draggable={false} loading="lazy" decoding="async" className={`shrink-0 select-none rounded-lg object-cover ${className}`} />
+    : <img src={coverArt(hue, title)} alt="" aria-hidden draggable={false} loading="lazy" decoding="async" className={`shrink-0 select-none rounded-lg object-cover ${className}`} style={{ background: grad(hue) }} />
 }
 
 interface TrackRowProps {
@@ -22,7 +22,7 @@ interface TrackRowProps {
   radioOnPlay?: boolean
 }
 
-/** One row of the album-liner-note style track index with quick Radio, Like and Playlist actions. */
+/** One row of the album-liner-note style track index with quick Play Next, Add to Queue, Radio, Like and Playlist actions. */
 export default function TrackRow({ t, list, n, onRemove, radioOnPlay = false }: TrackRowProps) {
   const p = usePlayer()
   const lib = useLibrary()
@@ -59,7 +59,7 @@ export default function TrackRow({ t, list, n, onRemove, radioOnPlay = false }: 
             </span>
           </span>
           <span className="tr__art">
-            <img src={artOf(t)} alt="" draggable={false} loading="lazy" />
+            <img src={thumbOf(t)} alt="" draggable={false} loading="lazy" decoding="async" />
           </span>
           <span className="tr__meta">
             <span className="tr__title" style={{ display: 'flex', alignItems: 'center' }}>
@@ -85,6 +85,15 @@ export default function TrackRow({ t, list, n, onRemove, radioOnPlay = false }: 
           <button
             type="button"
             className="tr-act"
+            aria-label={`Add ${t.title} to queue`}
+            title="Add to queue"
+            onClick={() => p.addToQueue(t)}
+          >
+            <ListEnd size={14} />
+          </button>
+          <button
+            type="button"
+            className="tr-act"
             aria-label={`Start radio from ${t.title}`}
             title="Start Radio mix"
             onClick={() => p.startRadio(t)}
@@ -105,6 +114,7 @@ export default function TrackRow({ t, list, n, onRemove, radioOnPlay = false }: 
             type="button"
             className="tr-act"
             aria-label={`Add ${t.title} to playlist`}
+            title="Add to playlist"
             onClick={() => setPicking(true)}
           >
             <ListPlus size={15} />

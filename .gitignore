@@ -3,5 +3,5 @@
 !.env.example
 node_modules/
 dist/
+sonic-dist.zip
 .vercel
-.env*

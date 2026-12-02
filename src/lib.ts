@@ -1,7 +1,12 @@
 export const fmt = (s: number) => (isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}` : '0:00')
 export const grad = (h: number) => `linear-gradient(135deg,hsl(${h} 85% 58%),hsl(${(h + 70) % 360} 80% 30%))`
-/** Artwork URL for a track, falling back to the generated SVG cover. */
-export const artOf = (t: { artwork?: string; hue: number; title: string }) => t.artwork || coverArt(t.hue, t.title)
+/** Artwork URL for a track (HD / 600px), falling back to the generated SVG cover. */
+export const artOf = (t: { artwork?: string; thumb?: string; hue: number; title: string }) =>
+  t.artwork || t.thumb || coverArt(t.hue, t.title)
+
+/** Lightweight thumbnail URL for scrolling TrackRow lists (saves mobile RAM & bandwidth). */
+export const thumbOf = (t: { thumb?: string; artwork?: string; hue: number; title: string }) =>
+  t.thumb || t.artwork || coverArt(t.hue, t.title)
 
 /* ---------- Cover art demo ----------
    Dibuat di kode sebagai SVG (data URI): tanpa aset eksternal, tanpa hak cipta, dan motifnya

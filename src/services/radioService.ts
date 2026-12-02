@@ -1,4 +1,5 @@
 import { provider } from './itunesProvider'
+import { fetchQueueBridge } from './queueBridge'
 import {
   diversifyTracks,
   extractArtistAndTitle,
@@ -38,35 +39,8 @@ export interface RadioResult {
 }
 
 /**
- * Queries Sonic's Vercel Serverless Deezer Collaborative Filtering endpoint (`/api/radio`).
- * Returns genuine human co-listening matches for ANY artist — mainstream OR underground
- * (e.g. Cult Member -> WIV, Snow Strippers, timesgone, HKLS) with zero YouTube tag spam!
- */
-async function fetchCollaborativeRadio(
-  artist: string,
-  title: string,
-  vibe: RadioVibe,
-  skippedArtists: readonly string[],
-  signal?: AbortSignal,
-): Promise<RadioResult | null> {
-  try {
-    const params = new URLSearchParams({ artist, title, vibe })
-    if (skippedArtists.length > 0) params.set('skip', skippedArtists.slice(-8).join(','))
-    const res = await fetch(`/api/radio?${params.toString()}`, { signal })
-    if (!res.ok) return null
-    const ct = res.headers.get('content-type') || ''
-    if (!ct.includes('application/json')) return null
-    const data = (await res.json()) as { tracks?: Track[]; reason?: string }
-    if (!data.tracks?.length) return null
-    return { tracks: data.tracks, reason: data.reason || `Radio · ${artist}` }
-  } catch {
-    return null
-  }
-}
-
-/**
- * Hybrid Track-Level + Collaborative-Filtering Infinite Radio Engine:
- * 1) Primary: `/api/radio` (Last.fm track.getSimilar + Deezer Collaborative Radio + Skip-Artist filtering)
+ * Hybrid Cross-Platform Queue Bridge + Taste Fallback Engine:
+ * 1) Primary: `/api/yt-bridge` via `queueBridge.ts` (12h localStorage cache, 1x MusicBrainz/ListenBrainz + fast Deezer Radio fallback)
  * 2) Fallback (local Vite dev without serverless): Curated cluster & genre matching via iTunes.
  */
 export async function fetchRadioTracks(
@@ -99,19 +73,28 @@ export async function fetchRadioTracks(
     })
     return diversifyTracks(shuffleArr(clean), {
       maxPerArtist,
-      limit: 16,
+      limit: 14,
       excludeIds,
       excludeTitles,
     })
   }
 
-  // 1. Primary: Hybrid Track-Level + Collaborative Filtering via `/api/radio` (works for ALL 5 vibes!)
-  const collab = await fetchCollaborativeRadio(seedArtist, seedTitle, vibe, skippedArtists, signal)
+  // 1. Primary: Cross-Platform Queue Bridge (`/api/yt-bridge`) with 12h client cache
+  const bridge = await fetchQueueBridge({
+    artist: seedArtist,
+    title: seedTitle,
+    durationSec: seed.duration,
+    youtubeId: seed.youtubeId,
+    vibe,
+    excludeKeys: [...excludeTitles],
+    skippedTracks: [...skippedArtists],
+    signal,
+  })
   if (signal?.aborted) return { tracks: [], reason: '' }
-  if (collab && collab.tracks.length > 0) {
-    const picked = filterAndDiversify(collab.tracks, vibe === 'artist' ? 8 : 2)
+  if (bridge && bridge.tracks.length > 0) {
+    const picked = filterAndDiversify(bridge.tracks, vibe === 'artist' ? 8 : 2)
     if (picked.length >= 4) {
-      return { tracks: picked, reason: collab.reason }
+      return { tracks: picked, reason: bridge.reason }
     }
   }
 

@@ -1,31 +1,45 @@
 import type { CSSProperties } from 'react'
-import { Heart, Loader2, Maximize2, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Tv, Volume1, Volume2, VolumeX } from 'lucide-react'
+import { Heart, ListMusic, Loader2, Maximize2, Pause, Play, Repeat, Repeat1, Shuffle, SkipBack, SkipForward, Tv, Volume1, Volume2, VolumeX } from 'lucide-react'
 import { usePlayer } from '../audio/PlayerContext'
+import { useTime } from '../audio/TimeContext'
 import { useLibrary } from '../state/LibraryContext'
-import { artOf, fmt } from '../lib'
+import { fmt, thumbOf } from '../lib'
 
 const fill = (v: number, max: number) => ({ '--p': `${Math.min(100, Math.max(0, (v / (max || 1)) * 100))}%` }) as CSSProperties
 
 export const Eq = () => <span className="eq" aria-hidden="true"><i /><i /><i /></span>
 
+/** Subscribes to isolated TimeContext so only the seek bar re-renders during playback. */
 export const Seek = () => {
   const p = usePlayer()
+  const { time, duration } = useTime()
   return (
     <div className="seek mono">
-      <span>{fmt(p.time)}</span>
+      <span>{fmt(time)}</span>
       <input
         aria-label="Seek"
         type="range"
         min={0}
-        max={p.duration || 1}
+        max={duration || 1}
         step={0.1}
-        value={p.time}
+        value={time}
         disabled={!p.track}
         onChange={e => p.seek(+e.target.value)}
-        style={fill(p.time, p.duration || 1)}
+        style={fill(time, duration || 1)}
         className="sx-range"
       />
-      <span>{fmt(p.duration)}</span>
+      <span>{fmt(duration)}</span>
+    </div>
+  )
+}
+
+/** Isolated mobile progress hairline so PlayerBar never re-renders on time ticks. */
+const HairlineProgress = () => {
+  const { time, duration } = useTime()
+  const pct = duration > 0 ? Math.min(100, (time / duration) * 100) : 0
+  return (
+    <div className="mp__hairline" aria-hidden="true">
+      <i style={{ transform: `scaleX(${pct / 100})` }} />
     </div>
   )
 }
@@ -52,7 +66,7 @@ export const Volume = () => {
   )
 }
 
-export const Controls = ({ big = false }: { big?: boolean }) => {
+export const Controls = ({ big = false, onOpenQueue }: { big?: boolean; onOpenQueue?: () => void }) => {
   const p = usePlayer()
   const R = p.repeat === 'one' ? Repeat1 : Repeat
   const s = big ? 26 : 19
@@ -79,6 +93,11 @@ export const Controls = ({ big = false }: { big?: boolean }) => {
       <button type="button" aria-label="Next" onClick={p.next} className="ctrl">
         <SkipForward size={s} fill="currentColor" />
       </button>
+      {onOpenQueue && !big && (
+        <button type="button" aria-label="Open Queue" onClick={onOpenQueue} className="ctrl ctrl--queue-mobile">
+          <ListMusic size={17} />
+        </button>
+      )}
       <button type="button" aria-label={`Repeat: ${p.repeat}`} data-on={p.repeat !== 'off'} onClick={p.cycleRepeat} className="ctrl ctrl--minor">
         <R size={big ? 20 : 16} />
       </button>
@@ -87,18 +106,26 @@ export const Controls = ({ big = false }: { big?: boolean }) => {
 }
 
 /** Floating living Liquid Glass mini player. Shrinks with the tab bar while scrolling down on mobile. */
-export default function PlayerBar({ onOpen, compact }: { onOpen: () => void; compact: boolean }) {
+export default function PlayerBar({
+  onOpen,
+  onOpenQueue,
+  compact,
+}: {
+  onOpen: () => void
+  onOpenQueue: () => void
+  compact: boolean
+}) {
   const p = usePlayer()
   const lib = useLibrary()
   const t = p.track
   const liked = t ? lib.isLiked(t.id) : false
-  const pct = p.duration > 0 ? (p.time / p.duration) * 100 : 0
+  const queueCount = p.priorityQueue.length + p.upNextQueue.length
 
   return (
     <div className="mp-wrap" data-compact={compact}>
       <div className="mp lg-pill lg-live" data-playing={p.playing}>
         <button type="button" onClick={onOpen} disabled={!t} className="mp__track" aria-label="Open Now Playing">
-          <span className="mp__art">{t && <img src={artOf(t)} alt="" draggable={false} />}</span>
+          <span className="mp__art">{t && <img src={thumbOf(t)} alt="" loading="lazy" decoding="async" draggable={false} />}</span>
           <span className="mp__meta">
             <span className="mp__title">
               {p.playing && <Eq />}
@@ -111,7 +138,7 @@ export default function PlayerBar({ onOpen, compact }: { onOpen: () => void; com
         </button>
 
         <div className="mp__center">
-          <Controls />
+          <Controls onOpenQueue={onOpenQueue} />
           <div className="mp__seek"><Seek /></div>
         </div>
 
@@ -142,13 +169,22 @@ export default function PlayerBar({ onOpen, compact }: { onOpen: () => void; com
               <Heart size={15} fill={liked ? 'currentColor' : 'none'} />
             </button>
           )}
+          <button
+            type="button"
+            className="mp__expand"
+            onClick={onOpenQueue}
+            aria-label={`Open Queue (${queueCount} upcoming)`}
+            title={`Queue (${queueCount})`}
+          >
+            <ListMusic size={15} />
+          </button>
           <Volume />
           <button type="button" className="mp__expand" onClick={onOpen} disabled={!t} aria-label="Expand Now Playing">
             <Maximize2 size={15} />
           </button>
         </div>
 
-        {t && <div className="mp__hairline" aria-hidden="true"><i style={{ width: `${pct}%` }} /></div>}
+        {t && <HairlineProgress />}
       </div>
     </div>
   )

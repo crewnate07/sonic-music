@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, Download, Heart, Loader2, MicVocal, Music, Shuffle, Tv } from 'lucide-react'
 import { usePlayer } from '../audio/PlayerContext'
+import { useTime } from '../audio/TimeContext'
 import { useLibrary } from '../state/LibraryContext'
 import { Controls, Seek, Volume } from '../components/PlayerBar'
 import TrackRow from '../components/TrackRow'
@@ -9,8 +10,65 @@ import { useLens } from '../hooks/useLens'
 import { useReducedMotion } from '../hooks/useReducedMotion'
 import { RADIO_VIBES } from '../services/radioService'
 import { fetchLyrics, type LyricsData } from '../services/lyricsService'
+import { enrichTrackMetadata } from '../services/theaudiodb'
 
 type Tab = 'queue' | 'lyrics'
+
+const hdArtCache = new Map<string, string | null>()
+
+/** Isolated synced-lyrics component: ONLY this subscribes to TimeContext when Lyrics tab is open. */
+function SyncedLyricsList({
+  lines,
+  reduced,
+  onSeek,
+  manualScrollUntil,
+}: {
+  lines: LyricsData['synced']
+  reduced: boolean
+  onSeek: (s: number) => void
+  manualScrollUntil: React.MutableRefObject<number>
+}) {
+  const { time } = useTime()
+  const activeLineRef = useRef<HTMLButtonElement>(null)
+
+  const activeLyricIdx = useMemo(() => {
+    let idx = -1
+    for (let i = 0; i < lines.length; i++) {
+      if (time + 0.25 >= lines[i].time) idx = i
+      else break
+    }
+    return idx
+  }, [lines, time])
+
+  useEffect(() => {
+    if (activeLyricIdx < 0 || reduced) return
+    if (Date.now() < manualScrollUntil.current) return
+    activeLineRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }, [activeLyricIdx, reduced, manualScrollUntil])
+
+  return (
+    <div className="lyrics__list">
+      {lines.map((line, i) => {
+        const state = i === activeLyricIdx ? 'active' : i < activeLyricIdx ? 'past' : 'future'
+        return (
+          <button
+            key={`${line.time}-${i}`}
+            ref={state === 'active' ? activeLineRef : undefined}
+            type="button"
+            className="lyrics__line"
+            data-state={state}
+            onClick={() => {
+              manualScrollUntil.current = 0
+              onSeek(line.time)
+            }}
+          >
+            {line.text}
+          </button>
+        )
+      })}
+    </div>
+  )
+}
 
 /** Immersive full-screen player with YouTube-Music-style Up Next vibe chips, Autoplay radio & smart shuffle. */
 export default function NowPlaying({ close }: { close: () => void }) {
@@ -22,12 +80,34 @@ export default function NowPlaying({ close }: { close: () => void }) {
   const [leaving, setLeaving] = useState(false)
   const [lyrics, setLyrics] = useState<LyricsData | null>(null)
   const [lyricsLoading, setLyricsLoading] = useState(false)
+  const [hdArtwork, setHdArtwork] = useState<string | null>(null)
   const tabs = useLens(tab)
   const closeBtn = useRef<HTMLButtonElement>(null)
-  const activeLineRef = useRef<HTMLButtonElement>(null)
   const loadMoreSentinelRef = useRef<HTMLDivElement>(null)
   const manualScrollUntil = useRef(0)
   const timer = useRef<number>()
+
+  // Lazily enrich HD 1000x1000 artwork from TheAudioDB exclusively in NowPlaying (saves mobile RAM in lists)
+  useEffect(() => {
+    if (!t) { setHdArtwork(null); return }
+    const key = `${t.artist}|${t.album || t.title}`.toLowerCase()
+    if (hdArtCache.has(key)) {
+      setHdArtwork(hdArtCache.get(key) ?? null)
+      return
+    }
+    let cancelled = false
+    setHdArtwork(null)
+    enrichTrackMetadata(t.artist, t.album)
+      .then(meta => {
+        const best = meta.albumArtHQ || meta.albumArt || meta.artistThumb || null
+        hdArtCache.set(key, best)
+        if (!cancelled && best) setHdArtwork(best)
+      })
+      .catch(() => {
+        hdArtCache.set(key, null)
+      })
+    return () => { cancelled = true }
+  }, [t])
 
   // Infinite scroll in Up Next: scrolling near bottom automatically appends more vibe-locked tracks
   useEffect(() => {
@@ -55,25 +135,6 @@ export default function NowPlaying({ close }: { close: () => void }) {
       .finally(() => { if (!ac.signal.aborted) setLyricsLoading(false) })
     return () => ac.abort()
   }, [t])
-
-  // Determine the currently active synced lyric index
-  const activeLyricIdx = useMemo(() => {
-    const lines = lyrics?.synced
-    if (!lines?.length) return -1
-    let idx = -1
-    for (let i = 0; i < lines.length; i++) {
-      if (p.time + 0.25 >= lines[i].time) idx = i
-      else break
-    }
-    return idx
-  }, [lyrics, p.time])
-
-  // Smooth Apple Music auto-scroll to active lyric line (pauses briefly if user scrolls manually)
-  useEffect(() => {
-    if (tab !== 'lyrics' || activeLyricIdx < 0 || reduced) return
-    if (Date.now() < manualScrollUntil.current) return
-    activeLineRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-  }, [activeLyricIdx, tab, reduced])
 
   const requestClose = useCallback(() => {
     if (reduced) { close(); return }
@@ -106,9 +167,8 @@ export default function NowPlaying({ close }: { close: () => void }) {
     )
   }
 
-  const art = artOf(t)
-  const curIdx = p.queue.findIndex(q => q.id === t.id)
-  const upcoming = curIdx >= 0 ? p.queue.slice(curIdx + 1) : p.queue.filter(q => q.id !== t.id)
+  const art = hdArtwork || artOf(t)
+  const upcoming = [...p.priorityQueue, ...p.upNextQueue]
 
   return (
     <div className={`np${leaving ? ' np--out' : ''}`} role="dialog" aria-modal="true" aria-label={`Now Playing: ${t.title}`}>
@@ -262,7 +322,7 @@ export default function NowPlaying({ close }: { close: () => void }) {
                 </button>
               </div>
 
-              {/* Playing Now + Shuffled Up Next Queue */}
+              {/* Playing Now + Manual Priority + Up Next Queue */}
               <div className="index">
                 <TrackRow key={`now-${t.id}`} t={t} list={p.queue} n={1} />
                 {upcoming.map((q, i) => (
@@ -333,26 +393,12 @@ export default function NowPlaying({ close }: { close: () => void }) {
                   <p>No vocals detected — just sit back and enjoy the sound.</p>
                 </div>
               ) : lyrics?.synced.length ? (
-                <div className="lyrics__list">
-                  {lyrics.synced.map((line, i) => {
-                    const state = i === activeLyricIdx ? 'active' : i < activeLyricIdx ? 'past' : 'future'
-                    return (
-                      <button
-                        key={`${line.time}-${i}`}
-                        ref={state === 'active' ? activeLineRef : undefined}
-                        type="button"
-                        className="lyrics__line"
-                        data-state={state}
-                        onClick={() => {
-                          manualScrollUntil.current = 0
-                          p.seek(line.time)
-                        }}
-                      >
-                        {line.text}
-                      </button>
-                    )
-                  })}
-                </div>
+                <SyncedLyricsList
+                  lines={lyrics.synced}
+                  reduced={reduced}
+                  onSeek={p.seek}
+                  manualScrollUntil={manualScrollUntil}
+                />
               ) : lyrics?.plain.length ? (
                 <div className="lyrics__plain">
                   {lyrics.plain.map((line, i) => (

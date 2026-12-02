@@ -10,25 +10,46 @@ import {
   type PlaybackMode,
   type YTPlayerInstance,
 } from '../services/youtubeEngine'
-import { fetchRadioTracks, fisherYates, type RadioVibe } from '../services/radioService'
+import { fetchRadioTracks, type RadioVibe } from '../services/radioService'
+import { TimeProvider, timeStore } from './TimeContext'
+import {
+  appendUpNextTracks,
+  clearPriorityQueue,
+  createInitialQueueState,
+  enqueueAddToQueue,
+  enqueuePlayNext,
+  getFlatQueue,
+  getImmediateNextTrack,
+  getRemainingCount,
+  movePriorityItem,
+  moveUpNextItem,
+  patchTrackYouTubeId,
+  playTrackInQueue,
+  recordSkipSignal,
+  removeFromAnyQueue,
+  removeFromPriority,
+  removeFromUpNext,
+  replaceUpNextTracks,
+  reshuffleUpNextState,
+  savePersistedQueue,
+  stepNextTrack,
+  stepPrevTrack,
+  toggleShuffleState,
+  type QueueState,
+  type Repeat,
+} from './queueEngine'
 
-type Repeat = 'off' | 'all' | 'one'
 export type ActiveSource = 'idle' | 'youtube' | 'full-audio' | 'preview'
-
-const AUTOPLAY_KEY = 'sonic:autoplay'
-
-const readAutoplay = () => {
-  try { return localStorage.getItem(AUTOPLAY_KEY) !== 'off' } catch { return true }
-}
 
 interface Ctx {
   track?: Track
+  /** Flattened queue [current, ...priorityQueue, ...upNextQueue] for compatibility */
   queue: Track[]
+  priorityQueue: Track[]
+  upNextQueue: Track[]
   playing: boolean
   loading: boolean
   error?: string
-  time: number
-  duration: number
   volume: number
   muted: boolean
   shuffle: boolean
@@ -52,8 +73,14 @@ interface Ctx {
   loadMoreRadio(): void
   reshuffleUpcoming(): void
   playNext(t: Track): void
+  addToQueue(t: Track): void
   isManuallyQueued(trackId: string): boolean
+  movePriority(index: number, dir: -1 | 1): void
+  moveUpNext(index: number, dir: -1 | 1): void
   removeFromQueue(trackId: string): void
+  removePriority(trackId: string): void
+  removeUpNext(trackId: string): void
+  clearManualQueue(): void
   toggle(): void
   next(): void
   prev(): void
@@ -68,38 +95,20 @@ const C = createContext<Ctx>(null as never)
 export const usePlayer = () => useContext(C)
 
 const audioEl = new Audio()
+const MAX_CONSECUTIVE_ERRORS = 3
 
 export function PlayerProvider({ children }: { children: ReactNode }) {
-  const [queue, setQueue] = useState<Track[]>([])
-  const [track, setTrack] = useState<Track>()
+  const [qState, setQState] = useState<QueueState>(createInitialQueueState)
   const [playing, setPlaying] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string>()
-  const [time, setTime] = useState(0)
-  const [duration, setDuration] = useState(0)
   const [volume, setVol] = useState(() => Number(localStorage.getItem('sonic:vol') ?? 0.8))
   const [muted, setMuted] = useState(false)
-  const [shuffle, setShuffle] = useState(false)
-  const [repeat, setRepeat] = useState<Repeat>('off')
-  const [autoplay, setAutoplayState] = useState<boolean>(readAutoplay)
   const [radioVibe, setRadioVibeState] = useState<RadioVibe>('all')
   const [radioLoading, setRadioLoading] = useState(false)
   const [radioReason, setRadioReason] = useState('')
-  const [manualIds, setManualIds] = useState<string[]>([])
   const [toast, setToast] = useState<string | null>(null)
   const toastTimerRef = useRef<number>()
-  const skippedArtistsRef = useRef<string[]>([])
-  const timeRef = useRef(0)
-  const durationRef = useRef(0)
-
-  timeRef.current = time
-  durationRef.current = duration
-
-  const showToast = useCallback((msg: string) => {
-    setToast(msg)
-    window.clearTimeout(toastTimerRef.current)
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 2200)
-  }, [])
 
   const [activeSource, setActiveSource] = useState<ActiveSource>('idle')
   const [youtubeVideoId, setYoutubeVideoId] = useState<string>()
@@ -107,13 +116,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [hasYouTubeKey, setHasYouTubeKey] = useState<boolean>(() => Boolean(getYouTubeApiKey()))
   const [videoExpanded, setVideoExpanded] = useState(false)
 
-  const originalQueueRef = useRef<Track[]>([])
-  const queueRef = useRef<Track[]>([])
-  const shuffleRef = useRef(shuffle)
-  const autoplayRef = useRef(autoplay)
+  const qStateRef = useRef(qState)
+  qStateRef.current = qState
+
   const radioVibeRef = useRef<RadioVibe>(radioVibe)
+  radioVibeRef.current = radioVibe
+
   const radioAbortRef = useRef<AbortController | null>(null)
   const radioInFlightRef = useRef(false)
+  const consecutiveErrorsRef = useRef(0)
 
   const ytHostRef = useRef<HTMLDivElement>(null)
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null)
@@ -122,20 +133,32 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const loadAbortRef = useRef<AbortController | null>(null)
   const loadTokenRef = useRef(0)
   const activeSourceRef = useRef<ActiveSource>('idle')
-  const youtubeVideoIdRef = useRef<string | undefined>(undefined)
-  const trackRef = useRef<Track | undefined>(undefined)
-  const volumeRef = useRef(volume)
-  const mutedRef = useRef(muted)
-
-  queueRef.current = queue
-  shuffleRef.current = shuffle
-  autoplayRef.current = autoplay
-  radioVibeRef.current = radioVibe
   activeSourceRef.current = activeSource
-  youtubeVideoIdRef.current = youtubeVideoId
-  trackRef.current = track
+  const volumeRef = useRef(volume)
   volumeRef.current = volume
+  const mutedRef = useRef(muted)
   mutedRef.current = muted
+  const playingRef = useRef(playing)
+  playingRef.current = playing
+
+  // Persist queue & active track to localStorage whenever queue state changes
+  useEffect(() => {
+    savePersistedQueue(qState)
+  }, [qState])
+
+  // Sync restored track duration into timeStore on cold boot
+  useEffect(() => {
+    if (qState.current && timeStore.getDuration() === 0 && qState.current.duration > 0) {
+      timeStore.setDuration(qState.current.duration)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg)
+    window.clearTimeout(toastTimerRef.current)
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2200)
+  }, [])
 
   const refreshYouTubeConfig = useCallback(() => {
     setHasYouTubeKey(Boolean(getYouTubeApiKey()))
@@ -147,38 +170,51 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const setAutoplay = useCallback((v: boolean) => {
-    setAutoplayState(v)
-    try { localStorage.setItem(AUTOPLAY_KEY, v ? 'on' : 'off') } catch { /* ignore */ }
+    setQState(prev => ({ ...prev, autoplay: v }))
   }, [])
 
   const stopYouTube = useCallback(() => {
     try { ytPlayerRef.current?.pauseVideo() } catch { /* ignore */ }
   }, [])
 
-  const playHtmlAudio = useCallback((t: Track, kind: 'full-audio' | 'preview') => {
-    stopYouTube()
-    setActiveSource(kind)
-    setYoutubeVideoId(undefined)
-    setError(undefined)
-    setTime(0)
-    if (!t.src) {
-      setError('Audio stream unavailable')
-      setPlaying(false)
-      setLoading(false)
-      return
-    }
-    setLoading(true)
-    audioEl.src = t.src
-    audioEl.play().catch(e => {
-      if (e.name !== 'AbortError') {
-        setError('Could not start playback')
-        setPlaying(false)
-        setLoading(false)
-      }
-    })
-  }, [stopYouTube])
-
   const stepRef = useRef<(dir: 1 | -1, auto?: boolean) => void>(() => {})
+
+  const handleStreamFailure = useCallback(
+    (msg: string) => {
+      setError(msg)
+      setLoading(false)
+      setPlaying(false)
+      const remaining = getRemainingCount(qStateRef.current)
+      if (remaining > 0 && consecutiveErrorsRef.current < MAX_CONSECUTIVE_ERRORS) {
+        consecutiveErrorsRef.current += 1
+        showToast('Stream unavailable · skipping to next')
+        window.setTimeout(() => stepRef.current(1, true), 450)
+      }
+    },
+    [showToast],
+  )
+
+  const playHtmlAudio = useCallback(
+    (t: Track, kind: 'full-audio' | 'preview') => {
+      stopYouTube()
+      setActiveSource(kind)
+      setYoutubeVideoId(undefined)
+      setError(undefined)
+      timeStore.reset(t.duration || 0)
+      if (!t.src) {
+        handleStreamFailure('Audio stream unavailable')
+        return
+      }
+      setLoading(true)
+      audioEl.src = t.src
+      audioEl.play().catch(e => {
+        if (e.name !== 'AbortError') {
+          handleStreamFailure('Could not start playback')
+        }
+      })
+    },
+    [stopYouTube, handleStreamFailure],
+  )
 
   const startYouTubeVideo = useCallback(
     async (videoId: string, fallbackTrack: Track, token: number) => {
@@ -191,7 +227,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         setActiveSource('youtube')
         setYoutubeVideoId(videoId)
         setLoading(true)
-        setTime(0)
+        timeStore.reset(fallbackTrack.duration || 0)
 
         const applyVolume = (p: YTPlayerInstance) => {
           p.setVolume(Math.round(volumeRef.current * 100))
@@ -236,11 +272,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
               if (activeSourceRef.current !== 'youtube') return
               const S = YT.PlayerState
               if (e.data === S.PLAYING) {
+                consecutiveErrorsRef.current = 0
                 setPlaying(true)
                 setLoading(false)
                 setError(undefined)
                 const d = e.target.getDuration()
-                if (isFinite(d) && d > 0) setDuration(d)
+                if (isFinite(d) && d > 0) timeStore.setDuration(d)
               } else if (e.data === S.PAUSED) {
                 setPlaying(false)
                 setLoading(false)
@@ -258,8 +295,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
                 const nextId = ytCandidatesRef.current[nextIdx]
                 setYoutubeVideoId(nextId)
                 ytPlayerRef.current.loadVideoById(nextId)
-              } else if (trackRef.current) {
-                playHtmlAudio(trackRef.current, 'preview')
+              } else if (qStateRef.current.current) {
+                playHtmlAudio(qStateRef.current.current, 'preview')
               }
             },
           },
@@ -273,7 +310,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     [playHtmlAudio],
   )
 
-  /** Fetches YouTube-Music-style radio tracks and either replaces upcoming tracks or appends to the end. */
+  /** Fetches radio / bridge tracks (metadata-only, lazy YouTube resolution) and populates upNextQueue. */
   const fillRadioQueue = useCallback(
     async (seed: Track, vibe: RadioVibe, replaceUpcoming: boolean) => {
       if (!replaceUpcoming && radioInFlightRef.current) return
@@ -284,42 +321,26 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       setRadioLoading(true)
 
       try {
-        const currentQueue = queueRef.current
-        const curIdx = currentQueue.findIndex(x => x.id === seed.id)
-        const base = replaceUpcoming
-          ? curIdx >= 0
-            ? currentQueue.slice(0, curIdx + 1)
-            : [seed]
-          : currentQueue.length
-            ? currentQueue
-            : [seed]
+        const snapshot = qStateRef.current
+        const exclude = replaceUpcoming
+          ? [seed, ...snapshot.priorityQueue, ...snapshot.history.slice(-10)]
+          : [seed, ...snapshot.priorityQueue, ...snapshot.upNextQueue, ...snapshot.history.slice(-10)]
+        const skippedArtists = snapshot.skippedSignals.map(s => s.artist)
 
         const { tracks: fresh, reason } = await fetchRadioTracks(
           seed,
           vibe,
-          base,
-          skippedArtistsRef.current,
+          exclude,
+          skippedArtists,
           ac.signal,
         )
         if (ac.signal.aborted) return
         if (reason) setRadioReason(reason)
         if (fresh.length === 0) return
 
-        setQueue(prev => {
-          const idx = prev.findIndex(x => x.id === seed.id)
-          const kept = replaceUpcoming
-            ? idx >= 0
-              ? prev.slice(0, idx + 1)
-              : [seed]
-            : prev.length
-              ? prev
-              : [seed]
-          const existing = new Set(kept.map(x => x.id))
-          const deduped = fresh.filter(x => !existing.has(x.id))
-          const nextQ = [...kept, ...deduped]
-          originalQueueRef.current = nextQ
-          return nextQ
-        })
+        setQState(prev =>
+          replaceUpcoming ? replaceUpNextTracks(prev, fresh) : appendUpNextTracks(prev, fresh),
+        )
       } finally {
         if (radioAbortRef.current === ac) {
           radioInFlightRef.current = false
@@ -330,18 +351,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     [],
   )
 
-  const load = useCallback(
+  const loadAudioForTrack = useCallback(
     (t: Track) => {
       loadAbortRef.current?.abort()
       const ac = new AbortController()
       loadAbortRef.current = ac
       const token = ++loadTokenRef.current
 
-      setTrack(t)
-      setManualIds(prev => (prev.includes(t.id) ? prev.filter(id => id !== t.id) : prev))
       setError(undefined)
-      setTime(0)
-      setDuration(t.duration || 0)
+      timeStore.reset(t.duration || 0)
 
       if (t.isFullStream && t.src) {
         playHtmlAudio(t, 'full-audio')
@@ -358,6 +376,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
             if (ids.length > 0) {
               ytCandidatesRef.current = ids
               ytIndexRef.current = 0
+              setQState(prev => patchTrackYouTubeId(prev, t.id, ids[0]))
               startYouTubeVideo(ids[0], t, token)
             } else {
               playHtmlAudio(t, 'preview')
@@ -375,152 +394,173 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     [playbackMode, playHtmlAudio, startYouTubeVideo],
   )
 
-  // Truly infinite queue: auto-replenish whenever Autoplay is ON and <= 5 tracks remain ahead
+  // Lazy-resolve YouTube ID for ONLY 1 immediate next track (saves YouTube Data API quota!)
+  const nextTrack = getImmediateNextTrack(qState)
+  const nextTrackId = nextTrack?.id
+  const nextTrackHasYt = Boolean(nextTrack?.youtubeId)
+  const nextTrackIsLocal = Boolean(nextTrack?.isFullStream)
   useEffect(() => {
-    if (!track || !autoplay) return
-    const idx = queue.findIndex(x => x.id === track.id)
-    const remaining = idx >= 0 ? queue.length - 1 - idx : 0
-    if (remaining <= 5 && !track.isFullStream) {
-      fillRadioQueue(track, radioVibeRef.current, false)
+    if (!nextTrack || nextTrackHasYt || nextTrackIsLocal) return
+    if (playbackMode !== 'auto' || !getYouTubeApiKey()) return
+    const ac = new AbortController()
+    const timer = window.setTimeout(() => {
+      resolveYouTubeIds(nextTrack, ac.signal)
+        .then(ids => {
+          if (ac.signal.aborted || !ids[0]) return
+          setQState(prev => patchTrackYouTubeId(prev, nextTrack.id, ids[0]))
+        })
+        .catch(() => { /* ignore background prefetch error */ })
+    }, 900)
+    return () => {
+      window.clearTimeout(timer)
+      ac.abort()
     }
-  }, [track, queue, autoplay, fillRadioQueue])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nextTrackId, nextTrackHasYt, nextTrackIsLocal, playbackMode])
+
+  // Auto-prefetch radio/bridge when remaining tracks <= 2 and Autoplay is ON
+  const remainingCount = getRemainingCount(qState)
+  const currentTrack = qState.current
+  useEffect(() => {
+    if (!currentTrack || !qState.autoplay || currentTrack.isFullStream) return
+    if (remainingCount <= 2) {
+      fillRadioQueue(currentTrack, radioVibeRef.current, false)
+    }
+  }, [currentTrack, remainingCount, qState.autoplay, fillRadioQueue])
 
   const loadMoreRadio = useCallback(() => {
-    const cur = trackRef.current
+    const cur = qStateRef.current.current
     if (!cur || cur.isFullStream) return
     fillRadioQueue(cur, radioVibeRef.current, false)
   }, [fillRadioQueue])
 
   const step = useCallback(
     (dir: 1 | -1, auto = false) => {
-      const q = queueRef.current
-      const cur = trackRef.current
-      if (!cur || !q.length) return
-      const i = q.findIndex(t => t.id === cur.id)
-      if (auto && repeat === 'one') return load(cur)
+      const snap = qStateRef.current
+      if (!snap.current) return
 
-      let n = i + dir
-      if (n >= q.length) {
-        if (repeat === 'all' || !auto) {
-          n = 0
-        } else if (autoplayRef.current) {
-          // Trigger radio refill and stay ready
-          fillRadioQueue(cur, radioVibeRef.current, false)
-          return
+      if (dir === 1) {
+        const { state: nextState, next, needsRefill } = stepNextTrack(snap, auto)
+        if (next) {
+          setQState(nextState)
+          loadAudioForTrack(next)
+        } else if (needsRefill) {
+          fillRadioQueue(snap.current, radioVibeRef.current, false)
         } else {
           setPlaying(false)
-          return
+        }
+      } else {
+        const { state: prevState, prev } = stepPrevTrack(snap)
+        if (prev) {
+          setQState(prevState)
+          loadAudioForTrack(prev)
         }
       }
-      if (n < 0) n = q.length - 1
-      load(q[n])
     },
-    [repeat, load, fillRadioQueue],
+    [loadAudioForTrack, fillRadioQueue],
   )
   stepRef.current = step
 
-  /** True Fisher-Yates shuffle on the live queue (keeps current track pinned, shuffles upcoming). */
   const toggleShuffle = useCallback(() => {
-    const nextShuffle = !shuffleRef.current
-    setShuffle(nextShuffle)
-
-    const cur = trackRef.current
-    const q = queueRef.current
-    if (!q.length) return
-
-    if (nextShuffle) {
-      if (!originalQueueRef.current.length) originalQueueRef.current = q
-      if (cur) {
-        const idx = q.findIndex(x => x.id === cur.id)
-        const history = idx >= 0 ? q.slice(0, idx + 1) : [cur]
-        const upcoming = idx >= 0 ? q.slice(idx + 1) : q.filter(x => x.id !== cur.id)
-        const rest = upcoming.length >= 2 ? fisherYates(upcoming) : fisherYates(q.filter(x => x.id !== cur.id))
-        setQueue(upcoming.length >= 2 ? [...history, ...rest] : [cur, ...rest])
-      } else {
-        setQueue(fisherYates(q))
-      }
-    } else if (originalQueueRef.current.length) {
-      setQueue(originalQueueRef.current)
-    }
+    setQState(prev => toggleShuffleState(prev))
   }, [])
 
-  /** Immediately reshuffles all upcoming tracks without leaving Shuffle mode (YouTube Music refresh feel). */
   const reshuffleUpcoming = useCallback(() => {
-    const cur = trackRef.current
-    const q = queueRef.current
-    if (!cur || q.length < 2) return
-    setShuffle(true)
-    const idx = q.findIndex(x => x.id === cur.id)
-    const history = idx >= 0 ? q.slice(0, idx + 1) : [cur]
-    const upcoming = idx >= 0 ? q.slice(idx + 1) : q.filter(x => x.id !== cur.id)
-    if (upcoming.length > 1) {
-      setQueue([...history, ...fisherYates(upcoming)])
-    } else {
-      setQueue([cur, ...fisherYates(q.filter(x => x.id !== cur.id))])
-    }
-  }, [])
+    setQState(prev => reshuffleUpNextState(prev))
+    showToast('Reshuffled Up Next')
+  }, [showToast])
 
-  /** Starts an endless YouTube-Music-style Radio seeded directly from a track. */
   const startRadio = useCallback(
     (seed: Track, vibe: RadioVibe = 'all') => {
+      consecutiveErrorsRef.current = 0
       setRadioVibeState(vibe)
-      setAutoplay(true)
-      setShuffle(true)
-      originalQueueRef.current = [seed]
-      setQueue([seed])
-      load(seed)
+      setQState(prev => ({
+        ...playTrackInQueue(prev, seed),
+        autoplay: true,
+        shuffle: true,
+        upNextQueue: [],
+        originalUpNext: [],
+      }))
+      loadAudioForTrack(seed)
       fillRadioQueue(seed, vibe, true)
     },
-    [setAutoplay, load, fillRadioQueue],
+    [loadAudioForTrack, fillRadioQueue],
   )
 
-  /** Switches Up Next vibe chip live without interrupting the currently playing song. */
   const setRadioVibe = useCallback(
     (vibe: RadioVibe) => {
       setRadioVibeState(vibe)
-      const cur = trackRef.current
+      const cur = qStateRef.current.current
       if (!cur) return
-      setAutoplay(true)
+      setQState(prev => ({ ...prev, autoplay: true }))
       fillRadioQueue(cur, vibe, true)
     },
-    [setAutoplay, fillRadioQueue],
+    [fillRadioQueue],
   )
 
   const playNext = useCallback(
     (t: Track) => {
-      const cur = trackRef.current
+      const cur = qStateRef.current.current
       if (!cur) {
-        originalQueueRef.current = [t]
-        setQueue([t])
-        load(t)
+        setQState(prev => playTrackInQueue(prev, t))
+        loadAudioForTrack(t)
         return
       }
       if (cur.id === t.id) {
         showToast('Already playing')
         return
       }
-      setQueue(prev => {
-        const cleaned = prev.filter(x => x.id !== t.id)
-        const curIdx = cleaned.findIndex(x => x.id === cur.id)
-        const insertAt = curIdx >= 0 ? curIdx + 1 : 0
-        const nextQ = [...cleaned.slice(0, insertAt), t, ...cleaned.slice(insertAt)]
-        originalQueueRef.current = nextQ
-        return nextQ
-      })
-      setManualIds(prev => (prev.includes(t.id) ? prev : [...prev, t.id]))
+      setQState(prev => enqueuePlayNext(prev, t))
       showToast(`Playing next · ${t.title}`)
     },
-    [load, showToast],
+    [loadAudioForTrack, showToast],
   )
 
-  const manualSet = useMemo(() => new Set(manualIds), [manualIds])
-  const isManuallyQueued = useCallback((id: string) => manualSet.has(id), [manualSet])
+  const addToQueue = useCallback(
+    (t: Track) => {
+      const cur = qStateRef.current.current
+      if (!cur) {
+        setQState(prev => playTrackInQueue(prev, t))
+        loadAudioForTrack(t)
+        return
+      }
+      if (cur.id === t.id) {
+        showToast('Already playing')
+        return
+      }
+      setQState(prev => enqueueAddToQueue(prev, t))
+      showToast(`Added to queue · ${t.title}`)
+    },
+    [loadAudioForTrack, showToast],
+  )
+
+  const priorityIdSet = useMemo(() => new Set(qState.priorityQueue.map(t => t.id)), [qState.priorityQueue])
+  const isManuallyQueued = useCallback((id: string) => priorityIdSet.has(id), [priorityIdSet])
+
+  const movePriority = useCallback((index: number, dir: -1 | 1) => {
+    setQState(prev => movePriorityItem(prev, index, dir))
+  }, [])
+
+  const moveUpNext = useCallback((index: number, dir: -1 | 1) => {
+    setQState(prev => moveUpNextItem(prev, index, dir))
+  }, [])
 
   const removeFromQueue = useCallback((trackId: string) => {
-    setQueue(prev => prev.filter(t => t.id !== trackId))
-    setManualIds(prev => prev.filter(id => id !== trackId))
-    originalQueueRef.current = originalQueueRef.current.filter(t => t.id !== trackId)
+    setQState(prev => removeFromAnyQueue(prev, trackId))
   }, [])
+
+  const removePriority = useCallback((trackId: string) => {
+    setQState(prev => removeFromPriority(prev, trackId))
+  }, [])
+
+  const removeUpNext = useCallback((trackId: string) => {
+    setQState(prev => removeFromUpNext(prev, trackId))
+  }, [])
+
+  const clearManualQueue = useCallback(() => {
+    setQState(prev => clearPriorityQueue(prev))
+    showToast('Cleared manual queue')
+  }, [showToast])
 
   // HTML5 Audio listeners
   useEffect(() => {
@@ -530,21 +570,21 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       fn()
     }
     const on: [string, () => void][] = [
-      ['play', guard(() => setPlaying(true))],
+      ['play', guard(() => { consecutiveErrorsRef.current = 0; setPlaying(true) })],
       ['pause', guard(() => setPlaying(false))],
       ['waiting', guard(() => setLoading(true))],
       ['canplay', guard(() => setLoading(false))],
-      ['playing', guard(() => setLoading(false))],
-      ['timeupdate', guard(() => setTime(a.currentTime))],
-      ['loadedmetadata', guard(() => { if (isFinite(a.duration)) setDuration(a.duration) })],
+      ['playing', guard(() => { consecutiveErrorsRef.current = 0; setLoading(false) })],
+      ['timeupdate', guard(() => timeStore.setTime(a.currentTime))],
+      ['loadedmetadata', guard(() => { if (isFinite(a.duration)) timeStore.setDuration(a.duration) })],
       ['ended', guard(() => stepRef.current(1, true))],
-      ['error', guard(() => { setError('Audio failed to load'); setLoading(false); setPlaying(false) })],
+      ['error', guard(() => handleStreamFailure('Audio failed to load'))],
     ]
     on.forEach(([e, f]) => a.addEventListener(e, f))
     return () => on.forEach(([e, f]) => a.removeEventListener(e, f))
-  }, [])
+  }, [handleStreamFailure])
 
-  // Poll YouTube IFrame Player time cleanly while active
+  // Poll YouTube IFrame Player time cleanly into isolated TimeStore (~250ms, zero PlayerContext re-render!)
   useEffect(() => {
     if (activeSource !== 'youtube' || !playing) return
     const id = window.setInterval(() => {
@@ -553,8 +593,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       try {
         const cur = p.getCurrentTime()
         const dur = p.getDuration()
-        if (isFinite(cur)) setTime(cur)
-        if (isFinite(dur) && dur > 0) setDuration(dur)
+        if (isFinite(cur)) timeStore.setTime(cur)
+        if (isFinite(dur) && dur > 0) timeStore.setDuration(dur)
       } catch {
         /* ignore */
       }
@@ -581,29 +621,29 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   // Media Session API — lock-screen artwork, OS media overlay, and headset/keyboard buttons
   useEffect(() => {
-    if (!('mediaSession' in navigator) || !track) return
+    if (!('mediaSession' in navigator) || !currentTrack) return
     const ms = navigator.mediaSession
     try {
       ms.metadata = new MediaMetadata({
-        title: track.title,
-        artist: track.artist,
-        album: 'Sonic',
-        artwork: track.artwork
+        title: currentTrack.title,
+        artist: currentTrack.artist,
+        album: currentTrack.album || 'Sonic',
+        artwork: currentTrack.artwork
           ? [
-              { src: track.artwork, sizes: '512x512', type: 'image/jpeg' },
-              { src: track.artwork, sizes: '192x192', type: 'image/jpeg' },
+              { src: currentTrack.artwork, sizes: '512x512', type: 'image/jpeg' },
+              { src: currentTrack.thumb || currentTrack.artwork, sizes: '192x192', type: 'image/jpeg' },
             ]
           : [],
       })
     } catch {
       /* ignore metadata errors */
     }
-  }, [track])
+  }, [currentTrack])
 
   useEffect(() => {
     if (!('mediaSession' in navigator)) return
     const ms = navigator.mediaSession
-    ms.playbackState = playing ? 'playing' : track ? 'paused' : 'none'
+    ms.playbackState = playing ? 'playing' : currentTrack ? 'paused' : 'none'
 
     const safeHandler = (action: MediaSessionAction, fn: MediaSessionActionHandler | null) => {
       try { ms.setActionHandler(action, fn) } catch { /* unsupported action */ }
@@ -623,49 +663,55 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       if (details.seekTime === undefined) return
       if (activeSourceRef.current === 'youtube' && ytPlayerRef.current) ytPlayerRef.current.seekTo(details.seekTime, true)
       else if (isFinite(audioEl.duration)) audioEl.currentTime = details.seekTime
-      setTime(details.seekTime)
+      timeStore.setTime(details.seekTime, true)
     })
     safeHandler('seekbackward', details => {
-      const target = Math.max(0, time - (details.seekOffset || 10))
+      const target = Math.max(0, timeStore.getTime() - (details.seekOffset || 10))
       if (activeSourceRef.current === 'youtube' && ytPlayerRef.current) ytPlayerRef.current.seekTo(target, true)
       else if (isFinite(audioEl.duration)) audioEl.currentTime = target
-      setTime(target)
+      timeStore.setTime(target, true)
     })
     safeHandler('seekforward', details => {
-      const target = Math.min(duration || 0, time + (details.seekOffset || 10))
+      const target = Math.min(timeStore.getDuration() || 0, timeStore.getTime() + (details.seekOffset || 10))
       if (activeSourceRef.current === 'youtube' && ytPlayerRef.current) ytPlayerRef.current.seekTo(target, true)
       else if (isFinite(audioEl.duration)) audioEl.currentTime = target
-      setTime(target)
+      timeStore.setTime(target, true)
     })
-  }, [playing, track, time, duration])
+  }, [playing, currentTrack])
 
+  // Subscribe MediaSession positionState directly to timeStore (no React re-render!)
   useEffect(() => {
-    if (!('mediaSession' in navigator) || !duration || !isFinite(duration)) return
-    try {
-      navigator.mediaSession.setPositionState({
-        duration,
-        playbackRate: 1,
-        position: Math.min(duration, Math.max(0, time)),
-      })
-    } catch {
-      /* ignore invalid position states */
-    }
-  }, [time, duration])
+    if (!('mediaSession' in navigator)) return
+    return timeStore.subscribe(({ time, duration }) => {
+      if (!duration || !isFinite(duration)) return
+      try {
+        navigator.mediaSession.setPositionState({
+          duration,
+          playbackRate: 1,
+          position: Math.min(duration, Math.max(0, time)),
+        })
+      } catch {
+        /* ignore invalid position states */
+      }
+    })
+  }, [])
+
+  const flatQueue = useMemo(() => getFlatQueue(qState), [qState])
 
   const value = useMemo<Ctx>(
     () => ({
-      track,
-      queue,
+      track: qState.current ?? undefined,
+      queue: flatQueue,
+      priorityQueue: qState.priorityQueue,
+      upNextQueue: qState.upNextQueue,
       playing,
       loading,
       error,
-      time,
-      duration,
       volume,
       muted,
-      shuffle,
-      repeat,
-      autoplay,
+      shuffle: qState.shuffle,
+      repeat: qState.repeat,
+      autoplay: qState.autoplay,
       radioVibe,
       radioLoading,
       radioReason,
@@ -678,19 +724,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       setVideoExpanded,
       refreshYouTubeConfig,
       play: (t, q) => {
-        if (q) {
-          originalQueueRef.current = q
-          if (shuffleRef.current) {
-            const others = fisherYates(q.filter(x => x.id !== t.id))
-            setQueue([t, ...others])
-          } else {
-            setQueue(q)
-          }
-        } else if (!queueRef.current.some(x => x.id === t.id)) {
-          originalQueueRef.current = [t]
-          setQueue([t])
-        }
-        load(t)
+        consecutiveErrorsRef.current = 0
+        setQState(prev => playTrackInQueue(prev, t, q))
+        loadAudioForTrack(t)
       },
       startRadio,
       setAutoplay,
@@ -698,12 +734,24 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       loadMoreRadio,
       reshuffleUpcoming,
       playNext,
+      addToQueue,
       isManuallyQueued,
+      movePriority,
+      moveUpNext,
       removeFromQueue,
+      removePriority,
+      removeUpNext,
+      clearManualQueue,
       toggle: () => {
-        if (!track) return
-        if (activeSource === 'youtube' && ytPlayerRef.current) {
-          if (playing) ytPlayerRef.current.pauseVideo()
+        const cur = qStateRef.current.current
+        if (!cur) return
+        // If restored from localStorage and engine is idle, load & play it immediately
+        if (activeSourceRef.current === 'idle') {
+          loadAudioForTrack(cur)
+          return
+        }
+        if (activeSourceRef.current === 'youtube' && ytPlayerRef.current) {
+          if (playingRef.current) ytPlayerRef.current.pauseVideo()
           else ytPlayerRef.current.playVideo()
           return
         }
@@ -711,31 +759,33 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         else audioEl.pause()
       },
       next: () => {
-        // Skip-aware feedback: quickly skipping a track (<15s) penalizes its artist for this session
-        const cur = trackRef.current
-        if (cur && timeRef.current > 0.5 && timeRef.current < 15 && durationRef.current > 45) {
-          if (!skippedArtistsRef.current.includes(cur.artist)) {
-            skippedArtistsRef.current = [...skippedArtistsRef.current.slice(-7), cur.artist]
-          }
+        // Record <15s manual skip as skippedSignal to filter future radio recommendations
+        const cur = qStateRef.current.current
+        const elapsed = timeStore.getTime()
+        const dur = timeStore.getDuration()
+        if (cur && elapsed > 0.5 && elapsed < 15 && (dur > 45 || dur === 0)) {
+          setQState(prev => recordSkipSignal(prev, cur))
         }
-        step(1)
+        consecutiveErrorsRef.current = 0
+        step(1, false)
       },
       prev: () => {
-        if (time > 3) {
-          if (activeSource === 'youtube' && ytPlayerRef.current) ytPlayerRef.current.seekTo(0, true)
+        if (timeStore.getTime() > 3) {
+          if (activeSourceRef.current === 'youtube' && ytPlayerRef.current) ytPlayerRef.current.seekTo(0, true)
           else audioEl.currentTime = 0
-          setTime(0)
+          timeStore.setTime(0, true)
         } else {
-          step(-1)
+          consecutiveErrorsRef.current = 0
+          step(-1, false)
         }
       },
       seek: s => {
-        if (activeSource === 'youtube' && ytPlayerRef.current) {
+        if (activeSourceRef.current === 'youtube' && ytPlayerRef.current) {
           ytPlayerRef.current.seekTo(s, true)
-          setTime(s)
+          timeStore.setTime(s, true)
         } else if (isFinite(audioEl.duration)) {
           audioEl.currentTime = s
-          setTime(s)
+          timeStore.setTime(s, true)
         }
       },
       setVolume: v => {
@@ -744,21 +794,25 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       },
       toggleMute: () => setMuted(m => !m),
       toggleShuffle,
-      cycleRepeat: () => setRepeat(r => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off')),
+      cycleRepeat: () =>
+        setQState(prev => ({
+          ...prev,
+          repeat: prev.repeat === 'off' ? 'all' : prev.repeat === 'all' ? 'one' : 'off',
+        })),
     }),
     [
-      track,
-      queue,
+      qState.current,
+      qState.priorityQueue,
+      qState.upNextQueue,
+      qState.shuffle,
+      qState.repeat,
+      qState.autoplay,
+      flatQueue,
       playing,
       loading,
       error,
-      time,
-      duration,
       volume,
       muted,
-      shuffle,
-      repeat,
-      autoplay,
       radioVibe,
       radioLoading,
       radioReason,
@@ -769,15 +823,21 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       videoExpanded,
       setPlaybackMode,
       refreshYouTubeConfig,
-      load,
+      loadAudioForTrack,
       startRadio,
       setAutoplay,
       setRadioVibe,
       loadMoreRadio,
       reshuffleUpcoming,
       playNext,
+      addToQueue,
       isManuallyQueued,
+      movePriority,
+      moveUpNext,
       removeFromQueue,
+      removePriority,
+      removeUpNext,
+      clearManualQueue,
       step,
       toggleShuffle,
     ],
@@ -785,35 +845,36 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   return (
     <C.Provider value={value}>
-      {children}
+      <TimeProvider>
+        {children}
 
-      {/* Official YouTube IFrame Player host — audio-only by default; toggle via Video button */}
-      <div
-        className="yt-pip"
-        data-active={activeSource === 'youtube' && videoExpanded}
-        aria-hidden={!(activeSource === 'youtube' && videoExpanded)}
-      >
-        <div className="yt-pip__bar">
-          <span className="mono">
-            <Tv size={12} aria-hidden="true" /> Music Video
-          </span>
-          <button
-            type="button"
-            onClick={() => setVideoExpanded(false)}
-            aria-label="Hide music video"
-            title="Hide video (audio keeps playing)"
-          >
-            <X size={13} />
-          </button>
+        {/* Official YouTube IFrame Player host — audio-only by default; toggle via Video button */}
+        <div
+          className="yt-pip"
+          data-active={activeSource === 'youtube' && videoExpanded}
+          aria-hidden={!(activeSource === 'youtube' && videoExpanded)}
+        >
+          <div className="yt-pip__bar">
+            <span className="mono">
+              <Tv size={12} aria-hidden="true" /> Music Video
+            </span>
+            <button
+              type="button"
+              aria-label="Minimize music video"
+              onClick={() => setVideoExpanded(false)}
+            >
+              <X size={13} />
+            </button>
+          </div>
+          <div ref={ytHostRef} className="yt-pip__frame" />
         </div>
-        <div ref={ytHostRef} className="yt-pip__frame" />
-      </div>
 
-      {toast && (
-        <div className="toast lg-pill" role="status" aria-live="polite">
-          {toast}
-        </div>
-      )}
+        {toast && (
+          <div className="toast lg-pill" role="status" aria-live="polite">
+            {toast}
+          </div>
+        )}
+      </TimeProvider>
     </C.Provider>
   )
 }
