@@ -442,6 +442,7 @@ async function runInvisibleAICurator(params: {
   vibe: string
   recentHistory: TrackRef[]
   skippedTracks: TrackRef[]
+  userTasteArtists: string[]
   excludeTitleKeys: Set<string>
   excludePairKeys: Set<string>
   skippedArtists: Set<string>
@@ -459,6 +460,7 @@ async function runInvisibleAICurator(params: {
       artist: params.seedArtist,
       durationSec: params.durationSec || undefined,
     },
+    youtubeMusicTopArtists: params.userTasteArtists.length > 0 ? params.userTasteArtists.slice(0, 8) : undefined,
     recentHistory: params.recentHistory.slice(-5),
     skippedTracks: params.skippedTracks.slice(-8),
     excludeTitles: [...params.excludeTitleKeys].slice(0, 18),
@@ -579,6 +581,7 @@ export default async function handler(req: any, res: any) {
   const excludeList = parseStringList(body.excludeKeys ?? q.excludeKeys)
   const skippedTracks = parseTrackRefList(body.skippedTracks ?? q.skippedTracks ?? q.skip)
   const recentHistory = parseTrackRefList(body.recentHistory ?? q.recentHistory).slice(-5)
+  const userTasteArtists = parseStringList(body.userTasteArtists ?? q.userTasteArtists).slice(0, 10)
 
   if (!rawArtist && !rawTitle) {
     return res.status(400).json({ tracks: [], reason: '', provider: 'none', aiUsed: false })
@@ -586,9 +589,10 @@ export default async function handler(req: any, res: any) {
 
   const isVibeRescue = skippedTracks.length >= 2
   const isNicheOrEdit = NICHE_CURATION_RE.test(rawTitle) || NICHE_CURATION_RE.test(rawArtist)
-  const hasPersonalSignals = skippedTracks.length > 0 || recentHistory.length > 0
+  const hasYouTubeTaste = userTasteArtists.length > 0
+  const hasPersonalSignals = skippedTracks.length > 0 || recentHistory.length > 0 || hasYouTubeTaste
 
-  // Never let Vercel CDN cache personalized Vibe Rescue / session-steered responses
+  // Never let Vercel CDN cache personalized Vibe Rescue / YouTube-Taste responses
   res.setHeader(
     'Cache-Control',
     hasPersonalSignals || isVibeRescue
@@ -608,8 +612,8 @@ export default async function handler(req: any, res: any) {
   const sanitizedTitle = sanitizeTitle(rawTitle)
   const baseTitleForLookup = sanitizedTitle.replace(/\s*[\[(][^)\]]*[\])]/g, '').trim()
 
-  // Smart Trigger 2 (Vibe Rescue) & Trigger 3 (Niche/Edit): run AI curator IN PARALLEL from t=0 to beat Vercel 10s limit!
-  const shouldPreTriggerAI = (isVibeRescue || isNicheOrEdit) && vibe !== 'artist'
+  // Smart Trigger 2 (Vibe Rescue), Trigger 3 (Niche/Edit), or Signed-in YouTube Music Taste: run AI curator IN PARALLEL!
+  const shouldPreTriggerAI = (isVibeRescue || isNicheOrEdit || hasYouTubeTaste) && vibe !== 'artist'
   const aiPromise = shouldPreTriggerAI
     ? runInvisibleAICurator({
         seedTitle: sanitizedTitle || rawTitle,
@@ -618,10 +622,11 @@ export default async function handler(req: any, res: any) {
         vibe,
         recentHistory,
         skippedTracks,
+        userTasteArtists,
         excludeTitleKeys,
         excludePairKeys,
         skippedArtists,
-        triggerReason: isVibeRescue ? 'vibe-rescue' : 'niche-edit',
+        triggerReason: isVibeRescue ? 'vibe-rescue' : hasYouTubeTaste ? 'youtube-taste' : 'niche-edit',
       })
     : Promise.resolve(null)
 
@@ -771,6 +776,7 @@ export default async function handler(req: any, res: any) {
       vibe,
       recentHistory,
       skippedTracks,
+      userTasteArtists,
       excludeTitleKeys,
       excludePairKeys,
       skippedArtists,

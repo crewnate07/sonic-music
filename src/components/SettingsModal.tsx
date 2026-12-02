@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { Check, KeyRound, Monitor, Moon, RotateCcw, Sun, Trash2, X } from 'lucide-react'
+import { Check, KeyRound, Loader2, LogIn, LogOut, Monitor, Moon, RefreshCw, RotateCcw, ShieldCheck, Sun, Trash2, X } from 'lucide-react'
 import { useTheme, type SurfacePref } from '../theme/ThemeContext'
 import { useLibrary } from '../state/LibraryContext'
+import { useAuth } from '../state/AuthContext'
 import { usePlayer } from '../audio/PlayerContext'
 import { useReducedMotion } from '../hooks/useReducedMotion'
 import { useLens } from '../hooks/useLens'
@@ -30,6 +31,7 @@ const SHORTCUTS: [string, string][] = [
 export default function SettingsModal({ onClose, onReplayWelcome }: { onClose: () => void; onReplayWelcome: () => void }) {
   const { glass, setGlass, surfacePref, setSurfacePref } = useTheme()
   const lib = useLibrary()
+  const auth = useAuth()
   const player = usePlayer()
   const box = useRef<HTMLDivElement>(null)
   const reduced = useReducedMotion()
@@ -152,6 +154,78 @@ export default function SettingsModal({ onClose, onReplayWelcome }: { onClose: (
           >
             <span className="ios-switch__thumb" aria-hidden="true" />
           </button>
+        </section>
+
+        {/* YouTube Music Account Sync (Google OAuth 2.0 + PKCE + Encrypted HttpOnly Cookie) */}
+        <section className="settings-api" aria-label="YouTube Music Google Sync">
+          <div className="settings-block__label">
+            <span className="mono" style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <ShieldCheck size={12} aria-hidden="true" /> YouTube Music Sync
+            </span>
+            <span className="mono" style={{ color: auth.user ? '#16a34a' : 'var(--ink-3)' }}>
+              {auth.user ? 'Connected' : auth.configured ? 'Read-Only OAuth' : 'Needs Setup'}
+            </span>
+          </div>
+
+          {auth.user ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                {auth.user.picture && (
+                  <img
+                    src={auth.user.picture}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    style={{ width: 34, height: 34, borderRadius: '50%', objectFit: 'cover', flexShrink: 0 }}
+                  />
+                )}
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <p className="settings-row__title" style={{ margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {auth.user.name}
+                  </p>
+                  <p className="settings-row__desc" style={{ margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {auth.ytLiked.length} liked music · {auth.ytPlaylists.length} playlists synced
+                  </p>
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn-glass lg-pill lg-live"
+                  style={{ height: 34, padding: '0 13px', fontSize: '0.76rem' }}
+                  disabled={auth.ytSyncing}
+                  onClick={() => void auth.syncYouTube(true)}
+                >
+                  {auth.ytSyncing ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+                  {auth.ytSyncing ? 'Syncing…' : 'Sync now'}
+                </button>
+                <button
+                  type="button"
+                  className="btn-glass lg-pill lg-live"
+                  style={{ height: 34, padding: '0 13px', fontSize: '0.76rem', color: 'var(--accent)' }}
+                  onClick={() => void auth.logout()}
+                >
+                  <LogOut size={13} /> Sign out
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginTop: 8 }}>
+              <p className="settings-row__desc" style={{ margin: 0, flex: 1 }}>
+                {auth.configured
+                  ? 'Sign in with Google (read-only) to sync Liked Music, Playlists & personalize your queue.'
+                  : 'Set GOOGLE_CLIENT_ID & GOOGLE_CLIENT_SECRET in Vercel to enable Google Sign-In.'}
+              </p>
+              <button
+                type="button"
+                className="btn-solid"
+                disabled={!auth.configured || auth.loading}
+                style={{ height: 36, padding: '0 14px', fontSize: '0.78rem', flexShrink: 0, opacity: auth.configured ? 1 : 0.45 }}
+                onClick={auth.login}
+              >
+                <LogIn size={14} aria-hidden="true" /> Sign in
+              </button>
+            </div>
+          )}
         </section>
 
         {/* Full-Track Playback Engine (API key hidden when pre-configured in production) */}

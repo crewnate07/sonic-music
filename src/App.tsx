@@ -3,6 +3,7 @@ import { Search as SearchIcon, Settings } from 'lucide-react'
 import { PlayerProvider, usePlayer } from './audio/PlayerContext'
 import { timeStore } from './audio/TimeContext'
 import { LibraryProvider, useLibrary } from './state/LibraryContext'
+import { AuthProvider, useAuth } from './state/AuthContext'
 import { provider } from './services/mockProvider'
 import Sidebar, { type View } from './components/Sidebar'
 import PlayerBar from './components/PlayerBar'
@@ -39,6 +40,21 @@ function PlaybackObserver() {
   }, [track, recordPlay])
 
   return null
+}
+
+function AuthToast() {
+  const { authNotice, clearAuthNotice } = useAuth()
+  useEffect(() => {
+    if (!authNotice) return
+    const id = window.setTimeout(clearAuthNotice, 3800)
+    return () => window.clearTimeout(id)
+  }, [authNotice, clearAuthNotice])
+  if (!authNotice) return null
+  return (
+    <div className="toast lg-pill" role="status" aria-live="polite">
+      {authNotice}
+    </div>
+  )
 }
 
 /** Global keyboard shortcuts: Space play/pause, ←/→ seek 5s, / focus search, L like, Q queue, Shift+N Now Playing. */
@@ -167,9 +183,11 @@ export default function App() {
     <>
       <LiquidGlassDefs />
       <PasswordGate>
-        <LibraryProvider>
-          <PlayerProvider>
-            <PlaybackObserver />
+        <AuthProvider>
+          <LibraryProvider>
+            <PlayerProvider>
+              <PlaybackObserver />
+              <AuthToast />
             <Shortcuts enabled={!welcome && !settings} onSearch={focusSearch} onOpenNow={openNow} onToggleQueue={toggleQueue} />
 
             {/* Subtle studio ambient caustic layer behind floating glass chrome */}
@@ -260,6 +278,7 @@ export default function App() {
             {welcome && <Welcome onEnter={markWelcomeSeen} onDone={welcomeDone} />}
           </PlayerProvider>
         </LibraryProvider>
+        </AuthProvider>
       </PasswordGate>
     </>
   )

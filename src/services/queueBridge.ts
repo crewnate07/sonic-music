@@ -1,5 +1,6 @@
 import type { Track } from '../types'
 import { normArtist, normTitle } from './tasteEngine'
+import { getSyncedYouTubeTasteArtists } from '../state/AuthContext'
 
 export interface TrackRef {
   title: string
@@ -64,9 +65,11 @@ export interface BridgeParams {
 export async function fetchQueueBridge(params: BridgeParams): Promise<BridgeResult | null> {
   const skippedList = params.skippedTracks ?? []
   const recentList = (params.recentHistory ?? []).slice(-5)
+  const userTasteArtists = getSyncedYouTubeTasteArtists()
   const hasSkipSignals = skippedList.length > 0
+  const hasPersonalTaste = userTasteArtists.length > 0
 
-  const cacheKey = `${normArtist(params.artist)}|${normTitle(params.title)}|${params.vibe}`
+  const cacheKey = `${normArtist(params.artist)}|${normTitle(params.title)}|${params.vibe}${hasPersonalTaste ? '|yt' : ''}`
   const skippedArtistSet = new Set(skippedList.map(s => normArtist(s.artist)).filter(Boolean))
   const excludeSet = new Set((params.excludeKeys ?? []).map(normTitle).filter(Boolean))
 
@@ -84,7 +87,7 @@ export async function fetchQueueBridge(params: BridgeParams): Promise<BridgeResu
     }
   }
 
-  // 2. Query Vercel Serverless `/api/yt-bridge` via POST JSON (preserves rich recentHistory & skippedTracks)
+  // 2. Query Vercel Serverless `/api/yt-bridge` via POST JSON (preserves rich recentHistory, skippedTracks & YouTube taste)
   try {
     const body = {
       title: params.title,
@@ -95,6 +98,7 @@ export async function fetchQueueBridge(params: BridgeParams): Promise<BridgeResu
       excludeKeys: (params.excludeKeys ?? []).slice(0, 25),
       skippedTracks: skippedList.slice(-8),
       recentHistory: recentList,
+      userTasteArtists,
     }
 
     const res = await fetch('/api/yt-bridge', {

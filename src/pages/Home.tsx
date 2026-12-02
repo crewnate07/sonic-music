@@ -4,6 +4,7 @@ import { buildHomeFeed, type HomeFeed } from '../services/tasteEngine'
 import TrackRow from '../components/TrackRow'
 import { usePlayer } from '../audio/PlayerContext'
 import { useLibrary } from '../state/LibraryContext'
+import { useAuth } from '../state/AuthContext'
 import { YouTubeConverter } from '../components/YouTubeConverter'
 import { artOf, fmt } from '../lib'
 
@@ -20,11 +21,13 @@ let cachedSignature = ''
 export default function Home({ onOpenNowPlaying }: { onOpenNowPlaying: () => void }) {
   const p = usePlayer()
   const lib = useLibrary()
+  const auth = useAuth()
 
-  // Signature changes when the user's top 3 recent/liked artists shift so Home evolves with their taste
+  // Signature changes when the user's top recent/liked/YouTube Music artists shift so Home evolves with their taste
   const tasteSig = [
     ...lib.recent.slice(0, 4).map(t => t.artist),
     ...lib.liked.slice(0, 4).map(t => t.artist),
+    ...auth.ytTopArtists.slice(0, 4),
   ].join('|')
 
   const [feed, setFeed] = useState<HomeFeed | undefined>(() =>
@@ -46,7 +49,7 @@ export default function Home({ onOpenNowPlaying }: { onOpenNowPlaying: () => voi
       setRefreshing(true)
       setErr(false)
 
-      buildHomeFeed(lib.recent, lib.liked, ac.signal)
+      buildHomeFeed(lib.recent, [...lib.liked, ...auth.ytLiked], ac.signal)
         .then(res => {
           if (ac.signal.aborted) return
           cachedFeed = res
@@ -60,7 +63,7 @@ export default function Home({ onOpenNowPlaying }: { onOpenNowPlaying: () => voi
           if (!ac.signal.aborted) setRefreshing(false)
         })
     },
-    [lib.recent, lib.liked, tasteSig],
+    [lib.recent, lib.liked, auth.ytLiked, tasteSig],
   )
 
   useEffect(() => {
