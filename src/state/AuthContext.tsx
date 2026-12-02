@@ -45,11 +45,17 @@ function writeSyncedCache(data: SyncedCache | null): void {
   }
 }
 
-/** Synchronous reader used by queueBridge.ts to enrich /api/yt-bridge with the signed-in user's YouTube Music taste. */
+/** Synchronous readers used by queueBridge.ts to enrich /api/yt-bridge with the signed-in user's YouTube Music taste. */
 export function getSyncedYouTubeTasteArtists(): string[] {
   const cached = readSyncedCache()
   if (!cached || Date.now() - cached.syncedAt > SYNC_TTL_MS * 4) return []
   return cached.topArtists.slice(0, 10)
+}
+
+export function getSyncedYouTubeTasteTracks(): { title: string; artist: string }[] {
+  const cached = readSyncedCache()
+  if (!cached || Date.now() - cached.syncedAt > SYNC_TTL_MS * 4) return []
+  return cached.likedTracks.slice(0, 8).map(t => ({ title: t.title, artist: t.artist }))
 }
 
 interface AuthCtx {

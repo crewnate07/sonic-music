@@ -72,13 +72,15 @@ export async function fetchRadioTracks(
       }
       return true
     })
-    // Keep Sonic Vibe (AI-curated) tracks prioritized at the top while diversifying the rest
-    const aiTracks = clean.filter(t => t.source === 'ai')
-    const regularTracks = clean.filter(t => t.source !== 'ai')
-    const ordered = [...aiTracks, ...shuffleArr(regularTracks)]
+    // Preserve high-signal order (Community Co-Occurrence + Sonic Vibe AI) while shuffling the deep radio tail
+    const isHighSignal = (t: Track) =>
+      t.source === 'ai' || t.sourceLabel === 'Community Mix' || t.sourceLabel === 'Community YT'
+    const priorityTracks = clean.filter(isHighSignal)
+    const regularTracks = clean.filter(t => !isHighSignal(t))
+    const ordered = [...priorityTracks, ...shuffleArr(regularTracks)]
     return diversifyTracks(ordered, {
       maxPerArtist,
-      limit: 14,
+      limit: 16,
       excludeIds,
       excludeTitles,
     })

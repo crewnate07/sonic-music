@@ -1,6 +1,6 @@
 import type { Track } from '../types'
 import { normArtist, normTitle } from './tasteEngine'
-import { getSyncedYouTubeTasteArtists } from '../state/AuthContext'
+import { getSyncedYouTubeTasteArtists, getSyncedYouTubeTasteTracks } from '../state/AuthContext'
 
 export interface TrackRef {
   title: string
@@ -66,8 +66,9 @@ export async function fetchQueueBridge(params: BridgeParams): Promise<BridgeResu
   const skippedList = params.skippedTracks ?? []
   const recentList = (params.recentHistory ?? []).slice(-5)
   const userTasteArtists = getSyncedYouTubeTasteArtists()
+  const userTasteTracks = getSyncedYouTubeTasteTracks()
   const hasSkipSignals = skippedList.length > 0
-  const hasPersonalTaste = userTasteArtists.length > 0
+  const hasPersonalTaste = userTasteArtists.length > 0 || userTasteTracks.length > 0
 
   const cacheKey = `${normArtist(params.artist)}|${normTitle(params.title)}|${params.vibe}${hasPersonalTaste ? '|yt' : ''}`
   const skippedArtistSet = new Set(skippedList.map(s => normArtist(s.artist)).filter(Boolean))
@@ -99,6 +100,7 @@ export async function fetchQueueBridge(params: BridgeParams): Promise<BridgeResu
       skippedTracks: skippedList.slice(-8),
       recentHistory: recentList,
       userTasteArtists,
+      userTasteTracks,
     }
 
     const res = await fetch('/api/yt-bridge', {

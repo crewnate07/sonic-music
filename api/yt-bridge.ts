@@ -28,8 +28,29 @@ interface DeezerTrack {
   album?: DeezerAlbum
 }
 
+interface DeezerPlaylist {
+  id: number
+  title: string
+  nb_tracks?: number
+}
+
 interface DeezerList<T> {
   data?: T[]
+}
+
+interface YTPlaylistSearchItem {
+  id?: { playlistId?: string }
+  snippet?: { title?: string; channelTitle?: string }
+}
+
+interface YTCommunityItem {
+  snippet?: {
+    title?: string
+    videoOwnerChannelTitle?: string
+    channelTitle?: string
+    resourceId?: { videoId?: string }
+    thumbnails?: { medium?: { url: string }; high?: { url: string } }
+  }
 }
 
 interface ListenBrainzSimilarRecording {
@@ -45,6 +66,7 @@ interface TrackRef {
 
 interface BridgeTrack {
   id: string
+  youtubeId?: string
   title: string
   artist: string
   album?: string
@@ -55,7 +77,7 @@ interface BridgeTrack {
   thumb?: string
   artwork?: string
   downloadAllowed: false
-  source: 'bridge' | 'ai'
+  source: 'bridge' | 'ai' | 'youtube'
   sourceLabel: string
 }
 
@@ -173,6 +195,232 @@ function toBridgeTrack(d: DeezerTrack, source: 'bridge' | 'ai', sourceLabel: str
     source,
     sourceLabel,
   }
+}
+
+const GENERIC_PLAYLIST_RE = /\b(top\s*50|top\s*100|billboard|viral\s*hits|workout\s*hits|radio\s*hits|1\s*hour|full\s*album|compilation)\b/i
+
+/**
+ * Spotify-Style Community Playlist Co-Occurrence (Deezer Public API — 100% Free, Zero Quota):
+ * Finds small-to-medium human-curated playlists containing the seed track/artist,
+ * weights verified anchor playlists higher, and ranks tracks by cross-playlist co-occurrence.
+ */
+async function fetchDeezerCommunityCoOccurrence(
+  artist: string,
+  title: string,
+  opts: {
+    seedTitleKey: string
+    seedArtistKey: string
+    excludeTitleKeys: Set<string>
+    excludePairKeys: Set<string>
+    skippedArtists: Set<string>
+  },
+): Promise<BridgeTrack[]> {
+  const query = `${artist} ${title}`.trim()
+  if (!query) return []
+
+  let plRes = await fetchJson<DeezerList<DeezerPlaylist>>(
+    `https://api.deezer.com/search/playlist?q=${encodeURIComponent(query)}&limit=10`,
+    { timeoutMs: 2200 },
+  )
+  let candidates = (plRes?.data ?? []).filter(
+    p => p?.id && (!p.nb_tracks || (p.nb_tracks >= 6 && p.nb_tracks <= 280)) && !GENERIC_PLAYLIST_RE.test(p.title || ''),
+  )
+
+  if (candidates.length < 2 && artist) {
+    plRes = await fetchJson<DeezerList<DeezerPlaylist>>(
+      `https://api.deezer.com/search/playlist?q=${encodeURIComponent(artist)}&limit=10`,
+      { timeoutMs: 2200 },
+    )
+    const extra = (plRes?.data ?? []).filter(
+      p => p?.id && (!p.nb_tracks || (p.nb_tracks >= 6 && p.nb_tracks <= 280)) && !GENERIC_PLAYLIST_RE.test(p.title || ''),
+    )
+    const seenPl = new Set(candidates.map(c => c.id))
+    for (const e of extra) {
+      if (!seenPl.has(e.id)) {
+        seenPl.add(e.id)
+        candidates.push(e)
+      }
+    }
+  }
+
+  const pickedPlaylists = candidates.slice(0, 4)
+  if (pickedPlaylists.length === 0) return []
+
+  const batches = await Promise.all(
+    pickedPlaylists.map(pl =>
+      fetchJson<DeezerList<DeezerTrack>>(`https://api.deezer.com/playlist/${pl.id}/tracks?limit=45`, {
+        timeoutMs: 2200,
+      }),
+    ),
+  )
+
+  // Score tracks by co-occurrence across playlists (anchor playlists containing seed get 3x weight!)
+  const scoreMap = new Map<number, { track: DeezerTrack; score: number; count: number }>()
+
+  for (const batch of batches) {
+    const items = batch?.data ?? []
+    if (items.length === 0) continue
+
+    const isAnchor = items.some(t => {
+      const aKey = norm(t.artist?.name || '')
+      const tKey = norm(t.title || '')
+      return (
+        (opts.seedTitleKey.length >= 4 && tKey.includes(opts.seedTitleKey)) ||
+        (opts.seedArtistKey.length >= 3 && aKey === opts.seedArtistKey)
+      )
+    })
+    const weight = isAnchor ? 3 : 1
+
+    const seenInThisPl = new Set<number>()
+    for (const t of items) {
+      if (!t?.id || !t.title || seenInThisPl.has(t.id)) continue
+      seenInThisPl.add(t.id)
+      const aKey = norm(t.artist?.name || '')
+      const tKey = norm(t.title)
+      if (!tKey || (opts.seedTitleKey.length >= 4 && tKey.includes(opts.seedTitleKey))) continue
+      if (aKey && opts.skippedArtists.has(aKey)) continue
+      if (opts.excludeTitleKeys.has(tKey) || opts.excludePairKeys.has(normalizeKey(t.artist?.name || '', t.title))) {
+        continue
+      }
+
+      const prev = scoreMap.get(t.id)
+      if (prev) {
+        prev.score += weight + 4 // strong multi-playlist co-occurrence bonus!
+        prev.count += 1
+      } else {
+        scoreMap.set(t.id, { track: t, score: weight + Math.random() * 0.9, count: 1 })
+      }
+    }
+  }
+
+  const ranked = [...scoreMap.values()].sort((a, b) => b.score - a.score)
+  const out: BridgeTrack[] = []
+  const artistCounts = new Map<string, number>()
+
+  for (const entry of ranked) {
+    if (out.length >= 12) break
+    const aKey = norm(entry.track.artist?.name || '')
+    const c = artistCounts.get(aKey) || 0
+    if (c >= 2) continue
+    artistCounts.set(aKey, c + 1)
+    out.push(toBridgeTrack(entry.track, 'bridge', 'Community Mix'))
+  }
+
+  return out
+}
+
+/**
+ * YouTube Public Community Playlists Co-Occurrence:
+ * Finds human-curated YouTube playlists for underground / slowed+reverb / YouTube-only tracks.
+ * Every returned track ALREADY has its real `youtubeId` (0 search quota spent when played!).
+ */
+async function fetchYouTubeCommunityPlaylists(
+  artist: string,
+  title: string,
+  opts: {
+    seedTitleKey: string
+    excludeTitleKeys: Set<string>
+    excludePairKeys: Set<string>
+    skippedArtists: Set<string>
+  },
+): Promise<BridgeTrack[]> {
+  const ytKey = (process.env.YOUTUBE_API_KEY || process.env.VITE_YOUTUBE_API_KEY || '').trim()
+  if (!ytKey) return []
+
+  const query = `${artist} ${title} playlist`.trim()
+  const searchRes = await fetchJson<{ items?: YTPlaylistSearchItem[] }>(
+    `https://www.googleapis.com/youtube/v3/search?part=snippet&type=playlist&maxResults=4&q=${encodeURIComponent(query)}&key=${encodeURIComponent(ytKey)}`,
+    { timeoutMs: 2200 },
+  )
+
+  const playlistIds = (searchRes?.items ?? [])
+    .filter(p => p.id?.playlistId && !GENERIC_PLAYLIST_RE.test(p.snippet?.title || ''))
+    .map(p => p.id!.playlistId!)
+    .slice(0, 3)
+
+  if (playlistIds.length === 0) return []
+
+  const batches = await Promise.all(
+    playlistIds.map(pid =>
+      fetchJson<{ items?: YTCommunityItem[] }>(
+        `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=25&playlistId=${encodeURIComponent(pid)}&key=${encodeURIComponent(ytKey)}`,
+        { timeoutMs: 2200 },
+      ),
+    ),
+  )
+
+  const scoreMap = new Map<string, { track: BridgeTrack; score: number }>()
+  for (const batch of batches) {
+    const items = batch?.items ?? []
+    const seenInPl = new Set<string>()
+    for (const it of items) {
+      const vid = it.snippet?.resourceId?.videoId
+      const rawT = it.snippet?.title || ''
+      if (!vid || seenInPl.has(vid) || !rawT || rawT === 'Deleted video' || rawT === 'Private video') continue
+      if (/\b(1\s*hour|full\s*album|mix\s*tape|playlist|compilation|podcast)\b/i.test(rawT)) continue
+      seenInPl.add(vid)
+
+      const ch = cleanArtist(it.snippet?.videoOwnerChannelTitle || it.snippet?.channelTitle || '') || 'YouTube'
+      let parsedArtist = ch
+      let parsedTitle = sanitizeTitle(rawT) || rawT
+      const sep = parsedTitle.match(/\s[-–—]\s/)
+      if (sep && sep.index !== undefined && sep.index > 1 && sep.index < 42) {
+        const left = cleanArtist(parsedTitle.slice(0, sep.index))
+        const right = sanitizeTitle(parsedTitle.slice(sep.index + sep[0].length))
+        if (left && right) {
+          parsedArtist = left
+          parsedTitle = right
+        }
+      }
+
+      const aKey = norm(parsedArtist)
+      const tKey = norm(parsedTitle)
+      if (!tKey || (opts.seedTitleKey.length >= 4 && tKey.includes(opts.seedTitleKey))) continue
+      if (aKey && opts.skippedArtists.has(aKey)) continue
+      if (opts.excludeTitleKeys.has(tKey) || opts.excludePairKeys.has(normalizeKey(parsedArtist, parsedTitle))) {
+        continue
+      }
+
+      const prev = scoreMap.get(vid)
+      if (prev) {
+        prev.score += 5
+      } else {
+        const thumb = it.snippet?.thumbnails?.medium?.url
+        const artwork = it.snippet?.thumbnails?.high?.url || thumb
+        scoreMap.set(vid, {
+          score: 1 + Math.random() * 0.8,
+          track: {
+            id: `yt-${vid}`,
+            youtubeId: vid,
+            title: parsedTitle,
+            artist: parsedArtist,
+            duration: 0,
+            hue: hashHue(`${vid}${parsedArtist}`),
+            version: detectVersion(parsedTitle),
+            src: '',
+            thumb,
+            artwork,
+            downloadAllowed: false,
+            source: 'youtube',
+            sourceLabel: 'Community YT',
+          },
+        })
+      }
+    }
+  }
+
+  const ranked = [...scoreMap.values()].sort((a, b) => b.score - a.score)
+  const out: BridgeTrack[] = []
+  const artistCounts = new Map<string, number>()
+  for (const entry of ranked) {
+    if (out.length >= 10) break
+    const aKey = norm(entry.track.artist)
+    const c = artistCounts.get(aKey) || 0
+    if (c >= 2) continue
+    artistCounts.set(aKey, c + 1)
+    out.push(entry.track)
+  }
+  return out
 }
 
 /**
@@ -443,6 +691,7 @@ async function runInvisibleAICurator(params: {
   recentHistory: TrackRef[]
   skippedTracks: TrackRef[]
   userTasteArtists: string[]
+  userTasteTracks: TrackRef[]
   excludeTitleKeys: Set<string>
   excludePairKeys: Set<string>
   skippedArtists: Set<string>
@@ -461,6 +710,7 @@ async function runInvisibleAICurator(params: {
       durationSec: params.durationSec || undefined,
     },
     youtubeMusicTopArtists: params.userTasteArtists.length > 0 ? params.userTasteArtists.slice(0, 8) : undefined,
+    youtubeMusicLikedSamples: params.userTasteTracks.length > 0 ? params.userTasteTracks.slice(0, 6) : undefined,
     recentHistory: params.recentHistory.slice(-5),
     skippedTracks: params.skippedTracks.slice(-8),
     excludeTitles: [...params.excludeTitleKeys].slice(0, 18),
@@ -582,6 +832,7 @@ export default async function handler(req: any, res: any) {
   const skippedTracks = parseTrackRefList(body.skippedTracks ?? q.skippedTracks ?? q.skip)
   const recentHistory = parseTrackRefList(body.recentHistory ?? q.recentHistory).slice(-5)
   const userTasteArtists = parseStringList(body.userTasteArtists ?? q.userTasteArtists).slice(0, 10)
+  const userTasteTracks = parseTrackRefList(body.userTasteTracks ?? q.userTasteTracks).slice(0, 8)
 
   if (!rawArtist && !rawTitle) {
     return res.status(400).json({ tracks: [], reason: '', provider: 'none', aiUsed: false })
@@ -589,7 +840,7 @@ export default async function handler(req: any, res: any) {
 
   const isVibeRescue = skippedTracks.length >= 2
   const isNicheOrEdit = NICHE_CURATION_RE.test(rawTitle) || NICHE_CURATION_RE.test(rawArtist)
-  const hasYouTubeTaste = userTasteArtists.length > 0
+  const hasYouTubeTaste = userTasteArtists.length > 0 || userTasteTracks.length > 0
   const hasPersonalSignals = skippedTracks.length > 0 || recentHistory.length > 0 || hasYouTubeTaste
 
   // Never let Vercel CDN cache personalized Vibe Rescue / YouTube-Taste responses
@@ -611,6 +862,8 @@ export default async function handler(req: any, res: any) {
   const primaryArtist = cleanArtist(rawArtist)
   const sanitizedTitle = sanitizeTitle(rawTitle)
   const baseTitleForLookup = sanitizedTitle.replace(/\s*[\[(][^)\]]*[\])]/g, '').trim()
+  const seedTitleKey = norm(baseTitleForLookup || sanitizedTitle)
+  const seedArtistKey = norm(primaryArtist)
 
   // Smart Trigger 2 (Vibe Rescue), Trigger 3 (Niche/Edit), or Signed-in YouTube Music Taste: run AI curator IN PARALLEL!
   const shouldPreTriggerAI = (isVibeRescue || isNicheOrEdit || hasYouTubeTaste) && vibe !== 'artist'
@@ -623,6 +876,7 @@ export default async function handler(req: any, res: any) {
         recentHistory,
         skippedTracks,
         userTasteArtists,
+        userTasteTracks,
         excludeTitleKeys,
         excludePairKeys,
         skippedArtists,
@@ -630,17 +884,37 @@ export default async function handler(req: any, res: any) {
       })
     : Promise.resolve(null)
 
-  // Tier 1 & Tier 2: Deezer anchor + (max 1x) MusicBrainz/ListenBrainz in parallel
-  const [trackSearch, lbTracks] = await Promise.all([
+  // Run Spotify-style Community Playlist Co-Occurrence + Deezer Anchor + ListenBrainz IN PARALLEL!
+  const runCommunityPlaylists = vibe !== 'artist'
+  const ytCommunityPromise =
+    runCommunityPlaylists && isNicheOrEdit
+      ? fetchYouTubeCommunityPlaylists(primaryArtist, sanitizedTitle, {
+          seedTitleKey,
+          excludeTitleKeys,
+          excludePairKeys,
+          skippedArtists,
+        })
+      : Promise.resolve<BridgeTrack[]>([])
+
+  const [trackSearch, lbTracks, deezerCommunityTracks] = await Promise.all([
     primaryArtist && baseTitleForLookup
       ? fetchJson<DeezerList<DeezerTrack>>(
           `https://api.deezer.com/search/track?q=${encodeURIComponent(`${primaryArtist} ${baseTitleForLookup}`)}&limit=5`,
-          { timeoutMs: 2800 },
+          { timeoutMs: 2600 },
         )
       : Promise.resolve(null),
     (vibe === 'all' || vibe === 'discover') && !isVibeRescue
       ? fetchListenBrainzSeedMatches(primaryArtist, baseTitleForLookup)
       : Promise.resolve([]),
+    runCommunityPlaylists
+      ? fetchDeezerCommunityCoOccurrence(primaryArtist, baseTitleForLookup || sanitizedTitle, {
+          seedTitleKey,
+          seedArtistKey,
+          excludeTitleKeys,
+          excludePairKeys,
+          skippedArtists,
+        })
+      : Promise.resolve<BridgeTrack[]>([]),
   ])
 
   let artistId: number | null = null
@@ -766,9 +1040,22 @@ export default async function handler(req: any, res: any) {
     baseProvider = lbTracks.length ? 'listenbrainz+deezer' : 'deezer-radio'
   }
 
-  // Await pre-triggered AI OR invoke Smart Trigger 1 (Fallback Tier 3: < 4 valid tracks)
+  // If Deezer community playlists were sparse (< 4) and YouTube community playlists haven't run yet, query YouTube community playlists!
+  let ytCommunityTracks = await ytCommunityPromise
+  if (runCommunityPlaylists && !isNicheOrEdit && deezerCommunityTracks.length < 4 && ytCommunityTracks.length === 0) {
+    ytCommunityTracks = await fetchYouTubeCommunityPlaylists(primaryArtist, sanitizedTitle, {
+      seedTitleKey,
+      excludeTitleKeys,
+      excludePairKeys,
+      skippedArtists,
+    })
+  }
+
+  const communityTracks = [...ytCommunityTracks, ...deezerCommunityTracks]
+
+  // Await pre-triggered AI OR invoke Smart Trigger 1 (Fallback Tier 3: < 4 valid tracks total)
   let aiResult = await aiPromise
-  if (!aiResult && !shouldPreTriggerAI && baseTracks.length < 4) {
+  if (!aiResult && !shouldPreTriggerAI && communityTracks.length + baseTracks.length < 4) {
     aiResult = await runInvisibleAICurator({
       seedTitle: sanitizedTitle || rawTitle,
       seedArtist: primaryArtist || rawArtist,
@@ -777,6 +1064,7 @@ export default async function handler(req: any, res: any) {
       recentHistory,
       skippedTracks,
       userTasteArtists,
+      userTasteTracks,
       excludeTitleKeys,
       excludePairKeys,
       skippedArtists,
@@ -784,30 +1072,57 @@ export default async function handler(req: any, res: any) {
     })
   }
 
-  // Blend Sonic Vibe (AI) tracks cleanly at the front, deduping against Deezer/LB tracks
+  // Spotify-style interleaved blend: Community Co-Occurrence + Sonic Vibe AI + ListenBrainz/Deezer Radio
   const finalTracks: BridgeTrack[] = []
   const finalSeen = new Set<string>()
+  const finalArtistCounts = new Map<string, number>()
   const pushUnique = (t: BridgeTrack) => {
     const key = normalizeKey(t.artist, t.title)
     if (finalSeen.has(key)) return
+    const aKey = norm(t.artist)
+    const maxA = vibe === 'artist' ? 8 : 2
+    if (aKey && (finalArtistCounts.get(aKey) || 0) >= maxA) return
     finalSeen.add(key)
+    if (aKey) finalArtistCounts.set(aKey, (finalArtistCounts.get(aKey) || 0) + 1)
     finalTracks.push(t)
   }
 
-  if (aiResult?.tracks.length) {
-    for (const t of aiResult.tracks) pushUnique(t)
-    for (const t of baseTracks) pushUnique(t)
-    reason = isVibeRescue
-      ? `Sonic Vibe · Retuned from your session`
-      : `Sonic Vibe · ${matchedArtistName || sanitizedTitle}`
-  } else {
-    for (const t of baseTracks) pushUnique(t)
+  const aiTracks = aiResult?.tracks ?? []
+  const maxInterleave = Math.max(communityTracks.length, aiTracks.length)
+  for (let i = 0; i < maxInterleave; i++) {
+    // When Vibe Rescue is active, lead with AI retune first; otherwise lead with human Community Co-Occurrence!
+    if (isVibeRescue) {
+      if (aiTracks[i]) pushUnique(aiTracks[i])
+      if (communityTracks[i]) pushUnique(communityTracks[i])
+    } else {
+      if (communityTracks[i]) pushUnique(communityTracks[i])
+      if (aiTracks[i]) pushUnique(aiTracks[i])
+    }
+  }
+  for (const t of baseTracks) pushUnique(t)
+
+  const usedCommunity = communityTracks.length > 0
+  if (isVibeRescue && aiTracks.length > 0) {
+    reason = 'Sonic Vibe · Retuned from your session'
+  } else if (usedCommunity && aiTracks.length > 0) {
+    reason = `Community Mix + Sonic Vibe · ${matchedArtistName || sanitizedTitle}`
+  } else if (usedCommunity) {
+    reason = `Community Playlists · ${matchedArtistName || sanitizedTitle}`
+  } else if (aiTracks.length > 0) {
+    reason = `Sonic Vibe · ${matchedArtistName || sanitizedTitle}`
   }
 
+  const providerParts: string[] = []
+  if (ytCommunityTracks.length) providerParts.push('yt-community')
+  if (deezerCommunityTracks.length) providerParts.push('dz-community')
+  if (aiResult) providerParts.push(`ai:${aiResult.providerName}`)
+  providerParts.push(baseProvider)
+
   return res.status(200).json({
-    tracks: finalTracks.slice(0, 18),
+    tracks: finalTracks.slice(0, 20),
     reason,
-    provider: aiResult ? `ai:${aiResult.providerName}+${baseProvider}` : baseProvider,
-    aiUsed: Boolean(aiResult?.tracks.length),
+    provider: providerParts.join('+'),
+    aiUsed: Boolean(aiTracks.length),
+    communityCount: communityTracks.length,
   })
 }
