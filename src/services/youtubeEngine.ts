@@ -1,7 +1,7 @@
 import type { Track } from '../types'
 
 const YT_KEY_STORAGE = 'sonic:yt-api-key'
-const YT_CACHE_STORAGE = 'sonic:yt-match-cache:v1'
+const YT_CACHE_STORAGE = 'sonic:yt-match-cache:v2'
 const YT_MODE_STORAGE = 'sonic:playback-mode'
 
 export type PlaybackMode = 'auto' | 'preview'
@@ -122,10 +122,12 @@ export function clearMatchCache() {
   }
 }
 
+const LONG_SPAM_RE = /\b(\d+\s*(hours?|hrs?|h\b)|full\s*album|live\s*stream|24\/7|sleep\s*music|study\s*mix|compilation|playlist|nonstop)\b/i
+
 /**
- * Resolves a Sonic Track into up to 3 embeddable official YouTube audio/music video IDs
- * using the official YouTube Data API v3, cached permanently in localStorage so repeated
- * plays consume zero API quota.
+ * Resolves a Sonic Track into up to 3 embeddable official YouTube audio/music video IDs.
+ * Verifies real video durations (1-unit videos.list batch) to strictly reject livestreams
+ * and 1-hour/60-hour ambient loops, ranking candidates closest to the track's true duration.
  */
 export async function resolveYouTubeIds(track: Track, signal?: AbortSignal): Promise<string[]> {
   if (track.youtubeId) return [track.youtubeId]
@@ -143,7 +145,7 @@ export async function resolveYouTubeIds(track: Track, signal?: AbortSignal): Pro
   url.searchParams.set('type', 'video')
   url.searchParams.set('videoEmbeddable', 'true')
   url.searchParams.set('videoCategoryId', '10') // Music category
-  url.searchParams.set('maxResults', '4')
+  url.searchParams.set('maxResults', '5')
   url.searchParams.set('q', q)
   url.searchParams.set('key', apiKey)
 
@@ -153,13 +155,70 @@ export async function resolveYouTubeIds(track: Track, signal?: AbortSignal): Pro
   }
 
   const data = (await res.json()) as {
-    items?: Array<{ id?: { videoId?: string } }>
+    items?: Array<{
+      id?: { videoId?: string }
+      snippet?: { title?: string; liveBroadcastContent?: string }
+    }>
   }
 
-  const ids = (data.items ?? [])
-    .map(item => item.id?.videoId)
-    .filter((id): id is string => Boolean(id))
+  const rawCandidates = (data.items ?? [])
+    .filter(item => {
+      const vid = item.id?.videoId
+      const live = item.snippet?.liveBroadcastContent
+      const title = item.snippet?.title || ''
+      if (!vid) return false
+      if (live === 'live' || live === 'upcoming') return false
+      if (LONG_SPAM_RE.test(title)) return false
+      return true
+    })
+    .map(item => item.id!.videoId!)
 
+  if (rawCandidates.length === 0) return []
+
+  // Batch verify exact durations (1 quota unit) to reject >12min loops / 60-hour videos / livestreams
+  const maxAllowedSec = track.duration > 720 ? track.duration + 180 : 720
+  let ids = rawCandidates
+  try {
+    const detUrl = new URL('https://www.googleapis.com/youtube/v3/videos')
+    detUrl.searchParams.set('part', 'contentDetails,liveStreamingDetails')
+    detUrl.searchParams.set('id', rawCandidates.join(','))
+    detUrl.searchParams.set('key', apiKey)
+    const detRes = await fetch(detUrl.toString(), { signal })
+    if (detRes.ok) {
+      const detData = (await detRes.json()) as {
+        items?: Array<{
+          id: string
+          contentDetails?: { duration?: string }
+          liveStreamingDetails?: { actualStartTime?: string; actualEndTime?: string }
+        }>
+      }
+      const durMap = new Map<string, number>()
+      const liveSet = new Set<string>()
+      for (const v of detData.items ?? []) {
+        durMap.set(v.id, parseIsoDuration(v.contentDetails?.duration))
+        if (v.liveStreamingDetails && !v.liveStreamingDetails.actualEndTime) {
+          liveSet.add(v.id)
+        }
+      }
+      const valid = rawCandidates.filter(id => {
+        if (liveSet.has(id)) return false
+        const d = durMap.get(id) ?? 0
+        return d >= 25 && d <= maxAllowedSec
+      })
+      if (valid.length > 0) {
+        ids =
+          track.duration > 0
+            ? [...valid].sort((a, b) => Math.abs((durMap.get(a) ?? 0) - track.duration) - Math.abs((durMap.get(b) ?? 0) - track.duration))
+            : valid
+      } else {
+        ids = []
+      }
+    }
+  } catch {
+    /* keep snippet-filtered candidates if duration check fails */
+  }
+
+  ids = ids.slice(0, 3)
   if (ids.length > 0) {
     cache[cacheKey] = ids
     writeCache(cache)

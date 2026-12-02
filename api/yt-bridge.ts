@@ -97,13 +97,14 @@ const NICHE_VERSION_RE = /\b(slowed|reverb|sped\s*up|speed\s*up|nightcore|remix|
 const NICHE_CURATION_RE =
   /\b(slowed|reverb|sped\s*up|speed\s*up|nightcore|mashup|ambient|liminal|dreamcore|breakcore|phonk|archive|8d|lo-?fi)\b/i
 
-const AI_SYSTEM_PROMPT = `Kamu adalah kurator musik spesialis underground & micro-genre (ambient, liminal, atmospheric phonk, breakcore, dreamcore, lo-fi, slowed/reverb, indie niche). Tugasmu menyusun 8 rekomendasi lagu lanjutan yang sangat cocok secara tekstur audio, tempo, atmosfer, dan energi dengan lagu yang sedang diputar serta riwayat terakhir pendengar.
+const AI_SYSTEM_PROMPT = `Kamu adalah kurator musik profesional yang ahli di semua genre — dari pop-rock/indie/R&B sampai underground & micro-genre (ambient, liminal, atmospheric phonk, breakcore, dreamcore, lo-fi, slowed/reverb). Tugasmu menyusun 8 rekomendasi lagu lanjutan yang sangat cocok secara tekstur audio, tempo, atmosfer, dan energi dengan lagu nowPlaying.
 Aturan ketat:
-1. DILARANG merekomendasikan lagu pop/EDM/hip-hop mainstream yang generik kecuali riwayat pendengar memang mainstream.
-2. Hindari lagu, artis, dan karakter suara yang mirip dengan daftar skippedTracks.
-3. Hanya keluarkan lagu dan artis nyata yang benar-benar ada (jangan mengarang judul atau kolaborasi fiktif).
-4. Jangan mengulang lagu dari excludeKeys atau recentHistory, dan maksimal 1 lagu per artis agar variatif.
-5. Jawab HANYA dengan JSON valid tanpa teks tambahan: {"tracks":[{"title":"...","artist":"..."}]}.`
+1. PRIORITAS UTAMA adalah cocok dengan genre, tempo, dan energi lagu nowPlaying! Jika nowPlaying upbeat/pop-rock (misalnya WALK THE MOON), rekomendasikan lagu upbeat/pop-rock/indie-pop yang setara — JANGAN pernah menyisipkan lagu ambient/sedih/eksperimental. Sebaliknya jika nowPlaying underground/ambient/liminal/slowed, JANGAN menyisipkan lagu pop mainstream generik.
+2. Gunakan youtubeMusicTopArtists / recentHistory hanya sebagai referensi tambahan jika selaras dengan energi nowPlaying.
+3. Hindari lagu, artis, dan karakter suara yang mirip dengan daftar skippedTracks.
+4. WAJIB hanya keluarkan lagu dan artis NYATA yang sudah resmi rilis (DILARANG KERAS mengarang judul fiktif atau kolaborasi palsu).
+5. Jangan mengulang lagu dari excludeTitles atau recentHistory, dan maksimal 1 lagu per artis.
+6. Jawab HANYA dengan JSON valid tanpa teks tambahan: {"tracks":[{"title":"...","artist":"..."}]}.`
 
 const hashHue = (str: string): number => {
   let h = 0
@@ -410,17 +411,35 @@ async function fetchYouTubeCommunityPlaylists(
   }
 
   const ranked = [...scoreMap.values()].sort((a, b) => b.score - a.score)
-  const out: BridgeTrack[] = []
+  const preFiltered: BridgeTrack[] = []
   const artistCounts = new Map<string, number>()
   for (const entry of ranked) {
-    if (out.length >= 10) break
+    if (preFiltered.length >= 14) break
     const aKey = norm(entry.track.artist)
     const c = artistCounts.get(aKey) || 0
     if (c >= 2) continue
     artistCounts.set(aKey, c + 1)
-    out.push(entry.track)
+    preFiltered.push(entry.track)
   }
-  return out
+
+  // Batch verify real durations (1 quota unit) to strictly reject >12min loops / 60-hour streams!
+  const vidIds = preFiltered.map(t => t.youtubeId).filter((id): id is string => Boolean(id))
+  if (vidIds.length === 0) return []
+  const durRes = await fetchJson<{ items?: Array<{ id: string; contentDetails?: { duration?: string } }> }>(
+    `https://www.googleapis.com/youtube/v3/videos?part=contentDetails&id=${encodeURIComponent(vidIds.join(','))}&key=${encodeURIComponent(ytKey)}`,
+    { timeoutMs: 2000 },
+  )
+  const durMap = new Map<string, number>()
+  for (const v of durRes?.items ?? []) {
+    const m = v.contentDetails?.duration?.match(/PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/)
+    const sec = m ? Number(m[1] || 0) * 3600 + Number(m[2] || 0) * 60 + Number(m[3] || 0) : 0
+    durMap.set(v.id, sec)
+  }
+
+  return preFiltered
+    .map(t => ({ ...t, duration: durMap.get(t.youtubeId || '') || 0 }))
+    .filter(t => t.duration >= 25 && t.duration <= 720)
+    .slice(0, 10)
 }
 
 /**
@@ -658,39 +677,23 @@ async function enrichAISuggestions(
           dTitle && targetTitle && (dTitle.includes(targetTitle) || targetTitle.includes(dTitle))
         return Boolean(artistMatch && titleMatch)
       })
-      if (bestDz) {
+      if (bestDz && (bestDz.duration || 0) >= 25 && (bestDz.duration || 0) <= 720) {
         return { matched: true, track: toBridgeTrack(bestDz, 'ai', 'Sonic Vibe') }
       }
 
-      // 2. Unmatched ultra-underground (YouTube/SoundCloud exclusive) — keep up to 2 for lazy YouTube resolve
-      const slug = norm(`${item.artist}-${item.title}`).slice(0, 28) || String(Date.now())
-      return {
-        matched: false,
-        track: {
-          id: `ai-ug-${slug}`,
-          title: item.title,
-          artist: item.artist,
-          duration: 0,
-          hue: hashHue(`${item.artist}${item.title}`),
-          version: detectVersion(item.title),
-          src: '',
-          downloadAllowed: false as const,
-          source: 'ai' as const,
-          sourceLabel: 'Sonic Vibe',
-        },
-      }
+      // Reject unverified AI suggestions so hallucinated titles (e.g. fake tracks matching 60h loops) never enter queue
+      return null
     }),
   )
 
   const matchedTracks: BridgeTrack[] = []
-  const undergroundTracks: BridgeTrack[] = []
   for (const r of settled) {
-    if (r.status !== 'fulfilled' || !r.value) continue
-    if (r.value.matched) matchedTracks.push(r.value.track)
-    else if (undergroundTracks.length < 2) undergroundTracks.push(r.value.track)
+    if (r.status === 'fulfilled' && r.value?.matched) {
+      matchedTracks.push(r.value.track)
+    }
   }
 
-  return [...matchedTracks, ...undergroundTracks]
+  return matchedTracks
 }
 
 async function runInvisibleAICurator(params: {
@@ -875,8 +878,9 @@ export default async function handler(req: any, res: any) {
   const seedTitleKey = norm(baseTitleForLookup || sanitizedTitle)
   const seedArtistKey = norm(primaryArtist)
 
-  // Smart Trigger 2 (Vibe Rescue), Trigger 3 (Niche/Edit), or Signed-in YouTube Music Taste: run AI curator IN PARALLEL!
-  const shouldPreTriggerAI = (isVibeRescue || isNicheOrEdit || hasYouTubeTaste) && vibe !== 'artist'
+  // Smart Trigger 2 (Vibe Rescue) & Trigger 3 (Niche/Edit): run AI curator IN PARALLEL.
+  // Regular songs (e.g. upbeat pop-rock) rely on real human Community Playlists first so mood never drifts!
+  const shouldPreTriggerAI = (isVibeRescue || isNicheOrEdit) && vibe !== 'artist'
   const aiPromise = shouldPreTriggerAI
     ? runInvisibleAICurator({
         seedTitle: sanitizedTitle || rawTitle,

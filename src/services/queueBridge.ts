@@ -19,7 +19,7 @@ interface CacheEntry {
   data: BridgeResult
 }
 
-const CACHE_KEY = 'sonic:bridge:v2'
+const CACHE_KEY = 'sonic:bridge:v3'
 const CACHE_TTL_MS = 12 * 60 * 60 * 1000 // 12 hours
 const MAX_CACHE_ENTRIES = 30
 
